@@ -43,6 +43,10 @@ export type ResultSnapshot = {
   // (Designer ruling 4 / flag 5). The LookupResult shape itself is
   // unchanged (IV-1) — editability is popup chrome, not a result field.
   editable?: boolean;
+  // OPTIONAL: true when the popup was opened from the toolbar button, with
+  // nothing selected. The search field then stays open across lookups, and
+  // an empty queriedFor means nothing was searched yet.
+  search?: boolean;
   // The tab the user was on when they opened Settings, so Back restores
   // it instead of resetting to Definition (F1-AC2). Absent on a normal
   // lookup -> the component defaults to 'definition'.
@@ -155,6 +159,25 @@ export const showDefinition = (
   editable?: boolean,
 ): void => {
   emit({visible: true, kind: 'result', ocrLabel, result, editable});
+};
+
+// Show the result of a word typed into the popup itself. A lookup made from
+// the search popup stays in the search popup.
+export const showRelookup = (result: LookupResult): void => {
+  const s = currentState;
+  const search = s.visible && s.kind === 'result' ? s.search : undefined;
+  emit({visible: true, kind: 'result', result, editable: true, search});
+};
+
+// Open the popup with an empty search field (the toolbar button).
+export const showSearch = (): void => {
+  emit({
+    visible: true,
+    kind: 'result',
+    result: {queriedFor: '', hits: [], loading: []},
+    editable: true,
+    search: true,
+  });
 };
 
 export const hideDefinition = (): void => {

@@ -632,6 +632,9 @@ export const t = (id: StringId, locale: string = LOCALE): string => {
 // shape across both, so one helper covers both consumers.
 export const localizedButtonName = (): string => JSON.stringify(BUTTON_NAME);
 export const localizedPluginName = (): string => JSON.stringify(PLUGIN_NAME);
+// The plugin name in one locale, for the popup's own header.
+export const pluginName = (locale: string = LOCALE): string =>
+  PLUGIN_NAME[normaliseLocale(locale)];
 
 export const __testing__ = {
   STRINGS,

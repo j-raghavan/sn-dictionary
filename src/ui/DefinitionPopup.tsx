@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,7 +24,7 @@ import {getPenToolObserver} from '../native/penToolObserver';
 import SettingsPanel from './SettingsPanel';
 import {SourceSection} from './SourceSection';
 import {popupStyles as styles, scaled} from './popupStyles';
-import {t} from '../i18n/i18n';
+import {pluginName, t} from '../i18n/i18n';
 import {parseWordNetEntry} from './wordnetFormatter';
 import {buildCopyText} from './copyText';
 import {copyToClipboard} from '../native/clipboard';
@@ -151,7 +152,9 @@ export default function DefinitionPopup(): React.JSX.Element {
     setAddHeadword(queriedFor);
     setAddBody('');
     setAddError(null);
-  }, [queriedFor]);
+    // `visible` too: a word typed into the search popup and never looked up
+    // leaves queriedFor at '', and would still be there on the next open.
+  }, [queriedFor, state.visible]);
 
   // The canonical headword + its primary source for this result. Used
   // to drive the thesaurus fetch and to detect a NEW headword (which
@@ -389,6 +392,9 @@ export default function DefinitionPopup(): React.JSX.Element {
     if (actions === null) {
       return;
     }
+    // The search popup keeps its field mounted, so the keyboard would stay
+    // up and cover the result.
+    Keyboard.dismiss();
     actions.relookup(trimmed).catch(() => {
       /* the relookup pipeline surfaces its own failures via showDefinition */
     });
@@ -487,12 +493,18 @@ export default function DefinitionPopup(): React.JSX.Element {
   const hits = state.result.hits;
   const loading = state.result.loading ?? [];
   const isWaitingForFirstHit = hits.length === 0 && loading.length > 0;
+  const isSearch = state.search === true;
+  // Opened from the toolbar and nothing looked up yet.
+  const isBlankSearch = isSearch && state.result.queriedFor === '';
   // The popup may render before any source resolves (streaming
   // emission). In that "waiting" state we have no canonical word
   // yet, so fall back to whatever the user queried so the header
   // still shows something meaningful.
-  const headerWord =
-    hits.length > 0 ? hits[0].entry.word : state.result.queriedFor;
+  const headerWord = isBlankSearch
+    ? pluginName()
+    : hits.length > 0
+    ? hits[0].entry.word
+    : state.result.queriedFor;
   // Phonetic comes from the first hit that supplies one. Walking the
   // list (rather than strictly hits[0]) means a multi-dict lookup
   // where the first source — say, the base WordNet — has no phonetic
@@ -658,6 +670,7 @@ export default function DefinitionPopup(): React.JSX.Element {
                 ocrLabel: state.ocrLabel,
                 result: state.result,
                 editable: state.editable,
+                search: state.search,
                 activeTab: tab,
               })
             }
@@ -681,16 +694,22 @@ export default function DefinitionPopup(): React.JSX.Element {
           <Text style={styles.ocrLabel}>{state.ocrLabel}</Text>
         ) : null}
         {isEditable ? (
-          editing ? (
+          editing || isSearch ? (
             // EDIT mode: editable field + Lookup. autoFocus so the caret
-            // is ready when the user taps in to correct the word.
+            // is ready when the user taps in to correct the word. The search
+            // popup is always in this mode, ready for the next word, but
+            // takes focus only while blank: returning from Settings must not
+            // raise the keyboard over a result.
             <View style={styles.editRow}>
               <TextInput
                 accessibilityLabel={t('popup.ocr')}
                 style={styles.editInput}
                 value={editText}
                 onChangeText={setEditText}
-                autoFocus
+                onSubmitEditing={handleLookUp}
+                returnKeyType="search"
+                selectTextOnFocus={isSearch}
+                autoFocus={editing || isBlankSearch}
               />
               <Pressable
                 accessibilityRole="button"
@@ -811,7 +830,7 @@ export default function DefinitionPopup(): React.JSX.Element {
                   <Text style={styles.loading}>{t('popup.loading')}</Text>
                 </View>
               ))}
-              {hits.length === 0 && !isWaitingForFirstHit ? (
+              {hits.length === 0 && !isWaitingForFirstHit && !isBlankSearch ? (
                 <>
                   <Text style={styles.notFound}>
                     {`${t('popup.notFoundFor')} "${state.result.queriedFor}".`}
