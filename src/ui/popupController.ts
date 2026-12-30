@@ -126,6 +126,19 @@ export type PopupActions = {
   // wired engine) still satisfy PopupActions; the panel guards on presence.
   confirmRestore?(): Promise<boolean>;
   restoreDbs?(backupDir: string): Promise<RestoreSummary>;
+  // #57 place the captured visible slice onto the current note page, then
+  // resolve. `capture` carries the PNG path (written by the native capture
+  // view into the plugin files dir) and its pixel size. The engine reads the
+  // note context, picks a page-pixel rect (computePinRect), builds a
+  // TYPE_PICTURE element and inserts it ADDITIVELY, then pre-selects it.
+  // Rejects on SDK failure (the component surfaces it inline and stays open).
+  // OPTIONAL so existing fakeActions and a not-yet-wired engine still satisfy
+  // the type; the Pin button is hidden when absent.
+  pinToPage?(capture: {
+    pngPath: string;
+    width: number;
+    height: number;
+  }): Promise<void>;
   // (No `notify` port: the only native dialog is the two-button confirm, so a
   // one-action acknowledgement showed two identical "Close" buttons. Results
   // are surfaced inline instead — the Save status and the export/restore
