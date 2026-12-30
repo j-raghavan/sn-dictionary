@@ -21,6 +21,7 @@ import {
   type PopupState,
 } from './popupController';
 import {getPenToolObserver} from '../native/penToolObserver';
+import {getPinCaptureView} from '../native/pinCaptureView';
 import SettingsPanel from './SettingsPanel';
 import {SourceSection} from './SourceSection';
 import {popupStyles as styles, scaled} from './popupStyles';
@@ -136,6 +137,15 @@ export default function DefinitionPopup(): React.JSX.Element {
   const [addHeadword, setAddHeadword] = useState('');
   const [addBody, setAddBody] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
+  // #57 the restructured capture region excludes the middle chrome (OCR
+  // label / edit row + tabs) by lifting it OUT to an absolutely-positioned
+  // overlay, and reserves a spacer band in its place inside the captured
+  // subtree so the body sits where it does today. `headerBandH` is the
+  // measured headword+phonetic height (where the chrome overlay starts);
+  // `chromeBandH` is the chrome overlay's own measured height (the spacer
+  // reserves exactly that). Both default 0 and settle on the first layout.
+  const [headerBandH, setHeaderBandH] = useState(0);
+  const [chromeBandH, setChromeBandH] = useState(0);
 
   useEffect(() => subscribe(setState), []);
 
@@ -357,6 +367,28 @@ export default function DefinitionPopup(): React.JSX.Element {
     // Single-bracket tag matches the repo convention ([discovery],
     // [settings], [import], [provision]).
     console.log(`[region] view=${key}dp requested=720x540 card=640`);
+  }, []);
+  // #57 measure the headword+phonetic band so the lifted-out chrome overlay
+  // can be positioned directly below it. nativeEvent crosses from native,
+  // validate at the boundary, and only setState on a real change so the
+  // measurement doesn't loop on e-ink.
+  const handleHeaderBandLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = e?.nativeEvent?.layout?.height;
+    if (typeof h !== 'number') {
+      return;
+    }
+    const next = Math.round(h);
+    setHeaderBandH(prev => (prev === next ? prev : next));
+  }, []);
+  // #57 measure the chrome overlay's height so the reserved spacer inside
+  // the capture region matches it exactly across font scales.
+  const handleChromeBandLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = e?.nativeEvent?.layout?.height;
+    if (typeof h !== 'number') {
+      return;
+    }
+    const next = Math.round(h);
+    setChromeBandH(prev => (prev === next ? prev : next));
   }, []);
   const handleDefinitionTab = useCallback(() => {
     setTab('definition');
@@ -586,23 +618,269 @@ export default function DefinitionPopup(): React.JSX.Element {
   const canShrink = stepDown(fontSize) !== fontSize;
   const canGrow = stepUp(fontSize) !== fontSize;
 
+  // #57 the native self-capturing view, or null off-device / in host tests.
+  const PinCaptureView = getPinCaptureView();
+  // #57 the captured subtree: the fixed header (headword + phonetic), a
+  // reserved spacer band where the lifted-out chrome visually sits, then the
+  // body ScrollView verbatim. View.draw(Canvas) captures a view and ALL its
+  // descendants and cannot skip any, so every EXCLUDED node (the control
+  // cluster, the OCR/edit row, the tabs) is a NON-descendant of this subtree.
+  const captureInner = (
+    <>
+      <View onLayout={handleHeaderBandLayout}>
+        <Text
+          style={[
+            styles.headerWordWrap,
+            ...scaled(styles.word, headingScale),
+          ]}
+          numberOfLines={1}>
+          {headerWord}
+        </Text>
+        {headerPhonetic ? (
+          <Text
+            style={scaled(styles.phonetic, fontScale)}
+            accessibilityLabel={`${t('popup.pronunciation')}: ${headerPhonetic}`}
+            numberOfLines={1}>
+            {headerPhonetic}
+          </Text>
+        ) : null}
+      </View>
+      {/* Reserved band the lifted-out chrome overlay sits over; its height
+          tracks the measured chrome height so the body lands where it would
+          with the chrome in normal flow. */}
+      <View style={{height: chromeBandH}} />
+      <ScrollView style={styles.body}>
+        {tab === 'thesaurus' && showTabs ? (
+          hasThesaurus && thesaurusForHeadword !== null ? (
+            <View>
+              {thesaurusForHeadword.synonyms.length > 0 ? (
+                <View style={styles.thesaurusGroup}>
+                  <Text style={scaled(styles.thesaurusLabel, fontScale)}>
+                    {t('popup.synonyms')}
+                  </Text>
+                  {/* Synonyms are non-tappable (plain text list). */}
+                  <Text
+                    style={scaled(styles.thesaurusList, fontScale)}>
+                    {thesaurusForHeadword.synonyms.join(', ')}
+                  </Text>
+                </View>
+              ) : null}
+              {thesaurusForHeadword.antonyms.length > 0 ? (
+                <View style={styles.thesaurusGroup}>
+                  <Text style={scaled(styles.thesaurusLabel, fontScale)}>
+                    {t('popup.antonyms')}
+                  </Text>
+                  <Text
+                    style={scaled(styles.thesaurusList, fontScale)}>
+                    {thesaurusForHeadword.antonyms.join(', ')}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : thesaurusForHeadword !== null ? (
+            // Resolved but empty (und language / no relations), an
+            // empty-state, NOT an error.
+            <Text style={styles.notFound}>{t('popup.noThesaurus')}</Text>
+          ) : (
+            // Still fetching.
+            <Text style={styles.loading}>{t('popup.loading')}</Text>
+          )
+        ) : (
+          <>
+            {hits.map((hit, i) => (
+              <SourceSection
+                key={`hit-${hit.source}-${i}`}
+                hit={hit}
+                showBadge={showSourceBadges}
+                showDivider={i > 0}
+                fontScale={fontScale}
+              />
+            ))}
+            {loading.map((sourceName, i) => (
+              <View
+                key={`loading-${sourceName}-${i}`}
+                style={[
+                  styles.section,
+                  (hits.length > 0 || i > 0) && styles.sectionDivider,
+                ]}>
+                {showSourceBadges ? (
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sourceBadge}>{sourceName}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.loading}>{t('popup.loading')}</Text>
+              </View>
+            ))}
+            {hits.length === 0 && !isWaitingForFirstHit && !isBlankSearch ? (
+              <>
+                <Text style={styles.notFound}>
+                  {`${t('popup.notFoundFor')} "${state.result.queriedFor}".`}
+                </Text>
+                {showAddForm ? (
+                  <View style={styles.addForm}>
+                    <Text style={styles.addFieldLabel}>
+                      {t('popup.headword')}
+                    </Text>
+                    <TextInput
+                      accessibilityLabel={t('popup.headword')}
+                      style={styles.addHeadwordInput}
+                      value={addHeadword}
+                      onChangeText={setAddHeadword}
+                    />
+                    <Text style={styles.addFieldLabel}>
+                      {t('popup.definitionBody')}
+                    </Text>
+                    <TextInput
+                      accessibilityLabel={t('popup.definitionBody')}
+                      style={styles.addBodyInput}
+                      value={addBody}
+                      onChangeText={setAddBody}
+                      multiline
+                    />
+                    {addError !== null ? (
+                      <Text style={styles.addError}>{addError}</Text>
+                    ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t('popup.save')}
+                      onPress={handleSaveEntry}
+                      style={styles.addSaveButton}>
+                      <Text style={styles.addSaveLabel}>
+                        {t('popup.save')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('popup.addDefinition')}
+                    onPress={handleShowAddForm}
+                    style={styles.addFormButton}>
+                    <Text style={styles.addFormButtonLabel}>
+                      {t('popup.addDefinition')}
+                    </Text>
+                  </Pressable>
+                )}
+              </>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </>
+  );
+
   return (
     <View style={styles.backdrop} onLayout={handleBackdropLayout}>
       {renderDismissLayer(handleClose)}
       <View style={cardStyle}>
-        <View style={styles.headerRow}>
-          <Text
-            style={[
-              styles.headerWordWrap,
-              ...scaled(styles.word, headingScale),
-            ]}
-            numberOfLines={1}>
-            {headerWord}
-          </Text>
-          {/* Right-aligned control cluster: the font-size stepper, the
-              maximize toggle, then the settings gear pinned to the
-              top-right corner of the card. */}
-          <View style={styles.headerControls}>
+        {/* #57 the capture region (native self-capturing view, or a plain
+            View off-device). It carries nativeID "sndict-pin-capture" in both
+            cases so the capture trigger and the host tests can resolve it. */}
+        {PinCaptureView !== null ? (
+          <PinCaptureView
+            nativeID="sndict-pin-capture"
+            style={styles.captureRegion}
+            captureNonce={0}>
+            {captureInner}
+          </PinCaptureView>
+        ) : (
+          <View nativeID="sndict-pin-capture" style={styles.captureRegion}>
+            {captureInner}
+          </View>
+        )}
+        {/* #57 the middle chrome (OCR label / edit row + the tab strip),
+            lifted OUT of the capture region so the PNG excludes it. It overlays
+            the reserved spacer band (top = the measured header-band height) and
+            its own height feeds that band's spacer. */}
+        <View
+          style={[styles.middleChromeAbsolute, {top: headerBandH}]}
+          onLayout={handleChromeBandLayout}>
+          {/* Non-editable view: the bare OCR label, unchanged.
+              The editable view shows the display/edit row below
+              INSTEAD, so the recognized text isn't shown twice. */}
+          {state.ocrLabel && !isEditable ? (
+            <Text style={styles.ocrLabel}>{state.ocrLabel}</Text>
+          ) : null}
+          {isEditable ? (
+            editing || isSearch ? (
+              // EDIT mode: editable field + Lookup. autoFocus so the caret
+              // is ready when the user taps in to correct the word. The search
+              // popup is always in this mode, ready for the next word, but
+              // takes focus only while blank: returning from Settings must not
+              // raise the keyboard over a result.
+              <View style={styles.editRow}>
+                <TextInput
+                  accessibilityLabel={t('popup.ocr')}
+                  style={styles.editInput}
+                  value={editText}
+                  onChangeText={setEditText}
+                  onSubmitEditing={handleLookUp}
+                  returnKeyType="search"
+                  selectTextOnFocus={isSearch}
+                  autoFocus={editing || isBlankSearch}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('popup.lookUp')}
+                  onPress={handleLookUp}
+                  style={styles.lookUpButton}>
+                  <Text style={styles.lookUpLabel}>{t('popup.lookUp')}</Text>
+                </Pressable>
+              </View>
+            ) : (
+              // DISPLAY mode (default): show the search term + a pencil
+              // to edit. Tapping the text OR the pencil enters edit mode.
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('popup.editOcr')}
+                onPress={handleEditOcr}
+                style={styles.ocrDisplayRow}>
+                <Text style={styles.ocrDisplayText} numberOfLines={1}>
+                  {editText}
+                </Text>
+                <View style={styles.pencilButton}>
+                  <Text style={styles.pencilLabel}>✎</Text>
+                </View>
+              </Pressable>
+            )
+          ) : null}
+          {showTabs ? (
+            <View style={styles.tabRow} accessibilityRole="tablist">
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityLabel={t('popup.definition')}
+                accessibilityState={{selected: tab === 'definition'}}
+                onPress={handleDefinitionTab}
+                style={[styles.tab, tab === 'definition' && styles.tabActive]}>
+                <Text
+                  style={[
+                    styles.tabLabel,
+                    tab === 'definition' && styles.tabLabelActive,
+                  ]}>
+                  {t('popup.definition')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityLabel={t('popup.thesaurus')}
+                accessibilityState={{selected: tab === 'thesaurus'}}
+                onPress={handleThesaurusTab}
+                style={[styles.tab, tab === 'thesaurus' && styles.tabActive]}>
+                <Text
+                  style={[
+                    styles.tabLabel,
+                    tab === 'thesaurus' && styles.tabLabelActive,
+                  ]}>
+                  {t('popup.thesaurus')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+        {/* #57 the header control cluster, lifted OUT of the capture region
+            and pinned to the card's top-right corner. space-between used to
+            push it right, so it stays visually in the same place. */}
+        <View style={[styles.headerControls, styles.headerControlsAbsolute]}>
           <View style={styles.fontSizeRow}>
             <Pressable
               accessibilityRole="button"
@@ -677,214 +955,7 @@ export default function DefinitionPopup(): React.JSX.Element {
             style={styles.gearButton}>
             <Text style={styles.gearLabel}>⚙</Text>
           </Pressable>
-          </View>
         </View>
-        {headerPhonetic ? (
-          <Text
-            style={scaled(styles.phonetic, fontScale)}
-            accessibilityLabel={`${t('popup.pronunciation')}: ${headerPhonetic}`}
-            numberOfLines={1}>
-            {headerPhonetic}
-          </Text>
-        ) : null}
-        {/* Non-editable view: the bare OCR label, unchanged.
-            The editable view shows the display/edit row below
-            INSTEAD, so the recognized text isn't shown twice. */}
-        {state.ocrLabel && !isEditable ? (
-          <Text style={styles.ocrLabel}>{state.ocrLabel}</Text>
-        ) : null}
-        {isEditable ? (
-          editing || isSearch ? (
-            // EDIT mode: editable field + Lookup. autoFocus so the caret
-            // is ready when the user taps in to correct the word. The search
-            // popup is always in this mode, ready for the next word, but
-            // takes focus only while blank: returning from Settings must not
-            // raise the keyboard over a result.
-            <View style={styles.editRow}>
-              <TextInput
-                accessibilityLabel={t('popup.ocr')}
-                style={styles.editInput}
-                value={editText}
-                onChangeText={setEditText}
-                onSubmitEditing={handleLookUp}
-                returnKeyType="search"
-                selectTextOnFocus={isSearch}
-                autoFocus={editing || isBlankSearch}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('popup.lookUp')}
-                onPress={handleLookUp}
-                style={styles.lookUpButton}>
-                <Text style={styles.lookUpLabel}>{t('popup.lookUp')}</Text>
-              </Pressable>
-            </View>
-          ) : (
-            // DISPLAY mode (default): show the search term + a pencil
-            // to edit. Tapping the text OR the pencil enters edit mode.
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('popup.editOcr')}
-              onPress={handleEditOcr}
-              style={styles.ocrDisplayRow}>
-              <Text style={styles.ocrDisplayText} numberOfLines={1}>
-                {editText}
-              </Text>
-              <View style={styles.pencilButton}>
-                <Text style={styles.pencilLabel}>✎</Text>
-              </View>
-            </Pressable>
-          )
-        ) : null}
-        {showTabs ? (
-          <View style={styles.tabRow} accessibilityRole="tablist">
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityLabel={t('popup.definition')}
-              accessibilityState={{selected: tab === 'definition'}}
-              onPress={handleDefinitionTab}
-              style={[styles.tab, tab === 'definition' && styles.tabActive]}>
-              <Text
-                style={[
-                  styles.tabLabel,
-                  tab === 'definition' && styles.tabLabelActive,
-                ]}>
-                {t('popup.definition')}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityLabel={t('popup.thesaurus')}
-              accessibilityState={{selected: tab === 'thesaurus'}}
-              onPress={handleThesaurusTab}
-              style={[styles.tab, tab === 'thesaurus' && styles.tabActive]}>
-              <Text
-                style={[
-                  styles.tabLabel,
-                  tab === 'thesaurus' && styles.tabLabelActive,
-                ]}>
-                {t('popup.thesaurus')}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-        <ScrollView style={styles.body}>
-          {tab === 'thesaurus' && showTabs ? (
-            hasThesaurus && thesaurusForHeadword !== null ? (
-              <View>
-                {thesaurusForHeadword.synonyms.length > 0 ? (
-                  <View style={styles.thesaurusGroup}>
-                    <Text style={scaled(styles.thesaurusLabel, fontScale)}>
-                      {t('popup.synonyms')}
-                    </Text>
-                    {/* Synonyms are non-tappable (plain text list). */}
-                    <Text
-                      style={scaled(styles.thesaurusList, fontScale)}>
-                      {thesaurusForHeadword.synonyms.join(', ')}
-                    </Text>
-                  </View>
-                ) : null}
-                {thesaurusForHeadword.antonyms.length > 0 ? (
-                  <View style={styles.thesaurusGroup}>
-                    <Text style={scaled(styles.thesaurusLabel, fontScale)}>
-                      {t('popup.antonyms')}
-                    </Text>
-                    <Text
-                      style={scaled(styles.thesaurusList, fontScale)}>
-                      {thesaurusForHeadword.antonyms.join(', ')}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : thesaurusForHeadword !== null ? (
-              // Resolved but empty (und language / no relations) — an
-              // empty-state, NOT an error.
-              <Text style={styles.notFound}>{t('popup.noThesaurus')}</Text>
-            ) : (
-              // Still fetching.
-              <Text style={styles.loading}>{t('popup.loading')}</Text>
-            )
-          ) : (
-            <>
-              {hits.map((hit, i) => (
-                <SourceSection
-                  key={`hit-${hit.source}-${i}`}
-                  hit={hit}
-                  showBadge={showSourceBadges}
-                  showDivider={i > 0}
-                  fontScale={fontScale}
-                />
-              ))}
-              {loading.map((sourceName, i) => (
-                <View
-                  key={`loading-${sourceName}-${i}`}
-                  style={[
-                    styles.section,
-                    (hits.length > 0 || i > 0) && styles.sectionDivider,
-                  ]}>
-                  {showSourceBadges ? (
-                    <View style={styles.sectionHeader}>
-                      <Text style={styles.sourceBadge}>{sourceName}</Text>
-                    </View>
-                  ) : null}
-                  <Text style={styles.loading}>{t('popup.loading')}</Text>
-                </View>
-              ))}
-              {hits.length === 0 && !isWaitingForFirstHit && !isBlankSearch ? (
-                <>
-                  <Text style={styles.notFound}>
-                    {`${t('popup.notFoundFor')} "${state.result.queriedFor}".`}
-                  </Text>
-                  {showAddForm ? (
-                    <View style={styles.addForm}>
-                      <Text style={styles.addFieldLabel}>
-                        {t('popup.headword')}
-                      </Text>
-                      <TextInput
-                        accessibilityLabel={t('popup.headword')}
-                        style={styles.addHeadwordInput}
-                        value={addHeadword}
-                        onChangeText={setAddHeadword}
-                      />
-                      <Text style={styles.addFieldLabel}>
-                        {t('popup.definitionBody')}
-                      </Text>
-                      <TextInput
-                        accessibilityLabel={t('popup.definitionBody')}
-                        style={styles.addBodyInput}
-                        value={addBody}
-                        onChangeText={setAddBody}
-                        multiline
-                      />
-                      {addError !== null ? (
-                        <Text style={styles.addError}>{addError}</Text>
-                      ) : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('popup.save')}
-                        onPress={handleSaveEntry}
-                        style={styles.addSaveButton}>
-                        <Text style={styles.addSaveLabel}>
-                          {t('popup.save')}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('popup.addDefinition')}
-                      onPress={handleShowAddForm}
-                      style={styles.addFormButton}>
-                      <Text style={styles.addFormButtonLabel}>
-                        {t('popup.addDefinition')}
-                      </Text>
-                    </Pressable>
-                  )}
-                </>
-              ) : null}
-            </>
-          )}
-        </ScrollView>
         <View style={styles.footerRow}>
           <View style={styles.copyActions}>
             {/* One Copy action — copies the word + the visible definition/

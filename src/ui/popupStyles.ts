@@ -256,6 +256,34 @@ export const popupStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  // #57 the capture region wrapper (the native SnDictPinCapture view, or a
+  // plain View off-device). flexGrow:1 so it claims the card's height between
+  // the top and the footer, exactly as the body ScrollView did before the
+  // restructure; the body inside keeps its own flexGrow:1 and fills the rest.
+  captureRegion: {
+    flexGrow: 1,
+  },
+  // #57 the header control cluster is lifted OUT of the capture region (so
+  // the captured PNG excludes it) and pinned to the card's top-right corner.
+  // Layered OVER headerControls (which keeps the row layout); space-between
+  // used to push the cluster right, so this stays visually in the same place.
+  // The exact inset is device-tuned during the on-device verification pass.
+  headerControlsAbsolute: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+  },
+  // #57 the middle chrome (the OCR label / edit row + the tab strip) is
+  // lifted OUT of the capture region too, as a full-width overlay that sits
+  // over the reserved spacer band below the headword/phonetic. Its `top` is
+  // set inline from the measured header-band height; its own height is
+  // measured and fed back as the spacer height so the band reserves exactly
+  // the right space across font scales. Device-tuned in the verification pass.
+  middleChromeAbsolute: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+  },
   // Settings gear button — same 32×32 circular bordered touch target as
   // the font-size −/+ glyph buttons (crisp on e-ink; no emoji, no PNG).
   // marginLeft separates it from the stepper; it is the rightmost element

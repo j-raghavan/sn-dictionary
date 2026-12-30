@@ -44,6 +44,31 @@ jest.mock('../src/native/penToolObserver', () => {
   return {getPenToolObserver: jest.fn(() => MockPenToolObserver)};
 });
 
+// The pin-capture view is device-only (requireNativeComponent). Mock it as a
+// passthrough that renders its children and carries the capture props, so the
+// #57 capture-region wiring (nativeID, captureNonce, onCaptured) is
+// host-exercised. Tests that need the off-device fallback override
+// getPinCaptureView to return null (the popup then wraps in a plain View).
+jest.mock('../src/native/pinCaptureView', () => {
+  const ReactLocal = require('react');
+  const MockPinCapture = ({
+    children,
+    onCaptured,
+    captureNonce,
+    ...rest
+  }: {
+    children?: unknown;
+    onCaptured?: (e: unknown) => void;
+    captureNonce?: number;
+  }) =>
+    ReactLocal.createElement(
+      'PinCaptureView',
+      {onCaptured, captureNonce, ...rest},
+      children,
+    );
+  return {getPinCaptureView: jest.fn(() => MockPinCapture)};
+});
+
 import React from 'react';
 import {act, create, type ReactTestRenderer} from 'react-test-renderer';
 import {Keyboard} from 'react-native';
@@ -72,6 +97,7 @@ import type {
 
 import {copyToClipboard} from '../src/native/clipboard';
 import {getPenToolObserver} from '../src/native/penToolObserver';
+import {getPinCaptureView} from '../src/native/pinCaptureView';
 import {htmlToPlainText} from '../src/ui/htmlToPlainText';
 // StyleSheet.create is identity-mocked above, so these are the very
 // objects the rendered tree carries — reference-comparable.
@@ -87,6 +113,10 @@ const getObserverMock = getPenToolObserver as jest.Mock;
 // The passthrough component the mock returns by default (captured so the
 // per-test reset can restore it after the null-observer case).
 const passthroughObserver = getObserverMock();
+const getPinCaptureMock = getPinCaptureView as jest.Mock;
+// The passthrough pin-capture component (captured so the per-test reset can
+// restore it after the null-capture-view case).
+const passthroughPinCapture = getPinCaptureMock();
 
 const found = (
   source: string,
@@ -121,6 +151,8 @@ beforeEach(() => {
   );
   // Restore the passthrough observer (the null-observer test overrides it).
   getObserverMock.mockReturnValue(passthroughObserver);
+  // Restore the passthrough pin-capture view (the null-capture test overrides it).
+  getPinCaptureMock.mockReturnValue(passthroughPinCapture);
 });
 
 const renderPopup = (): ReactTestRenderer => {
@@ -885,6 +917,175 @@ describe('DefinitionPopup', () => {
     expect(text).not.toContain('Recognizing…');
     expect(text).toContain('hello');
     expect(text).toContain('a greeting');
+  });
+});
+
+// --- #57 capture-region restructure --------------------------------
+
+// Text of every string node UNDER a given test instance (scoped collectText).
+const textUnder = (inst: {findAll: (p: () => boolean) => Array<{props: {children?: unknown}}>}): string => {
+  const acc: string[] = [];
+  inst.findAll(() => true).forEach(n => {
+    const c = n.props.children;
+    if (typeof c === 'string') {
+      acc.push(c);
+    } else if (Array.isArray(c)) {
+      c.forEach(x => {
+        if (typeof x === 'string') {
+          acc.push(x);
+        }
+      });
+    }
+  });
+  return acc.join(' | ');
+};
+
+describe('DefinitionPopup - #57 capture region', () => {
+  // An editable, multi-source-ish result with a phonetic so the capture
+  // subtree has a headword + phonetic + body, while the chrome (OCR edit row
+  // + tabs) and the control cluster are present but OUTSIDE the wrapper.
+  const editablePhonetic = () =>
+    showDefinition(
+      {
+        queriedFor: 'happy',
+        hits: [
+          {
+            source: 'WordNet',
+            entry: {
+              word: 'happy',
+              definition: 'feeling joy',
+              format: 'plain',
+              phonetic: 'HAP-ee',
+            },
+          },
+        ],
+        loading: [],
+      },
+      'OCR: happy',
+      true,
+    );
+
+  // The capture wrapper is the HOST element (mock 'PinCaptureView' on-device,
+  // plain 'View' off-device) carrying the nativeID, not the composite mock
+  // component, which also receives the nativeID prop. Filter to the host.
+  const captureWrappers = (tree: ReactTestRenderer) =>
+    tree.root.findAll(
+      n =>
+        typeof n.type === 'string' &&
+        n.props.nativeID === 'sndict-pin-capture',
+    );
+
+  test('the capture wrapper carries nativeID "sndict-pin-capture"', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    expect(captureWrappers(tree)).toHaveLength(1);
+  });
+
+  test('the captured subtree contains the headword, phonetic and body', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree)[0];
+    const text = textUnder(wrapper);
+    expect(text).toContain('happy'); // headword
+    expect(text).toContain('HAP-ee'); // phonetic
+    expect(text).toContain('feeling joy'); // body
+  });
+
+  test('the captured subtree EXCLUDES the control cluster and the tab strip', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree)[0];
+    // Controls (font stepper + gear) are siblings, not descendants.
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Increase text size'}),
+    ).toHaveLength(0);
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Settings'}),
+    ).toHaveLength(0);
+    // The tab strip is lifted out too.
+    expect(
+      wrapper.findAll(
+        n => n.props.accessibilityLabel === 'Thesaurus' && n.props.onPress,
+      ),
+    ).toHaveLength(0);
+    // The OCR edit row (display-mode pencil) is lifted out too.
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Edit recognized text'}),
+    ).toHaveLength(0);
+    // But those excluded nodes DO still render in the popup as a whole.
+    expect(findByLabel(tree, 'Increase text size')).toHaveLength(1);
+    expect(findByLabel(tree, 'Edit recognized text')).toHaveLength(1);
+    expect(
+      tree.root.findAll(
+        n => n.props.accessibilityLabel === 'Thesaurus' && n.props.onPress,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('off-device (null capture view) still wraps in a plain View with the nativeID', () => {
+    getPinCaptureMock.mockReturnValue(null);
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree);
+    expect(wrapper).toHaveLength(1);
+    // The fallback is a plain View (not the mock PinCaptureView component).
+    expect(wrapper[0].type).toBe('View');
+    // The content still renders through the fallback wrapper.
+    expect(textUnder(wrapper[0])).toContain('feeling joy');
+  });
+
+  // The lifted-out chrome overlay, identified by its (identity-mocked) style.
+  const chromeOverlay = (tree: ReactTestRenderer) =>
+    tree.root.findAll(
+      n =>
+        n.type === 'View' &&
+        Array.isArray(n.props.style) &&
+        n.props.style[0] === popupStyles.middleChromeAbsolute,
+    )[0];
+
+  test('measuring the chrome overlay sets the reserved spacer height', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    act(() =>
+      chromeOverlay(tree).props.onLayout({
+        nativeEvent: {layout: {height: 44, width: 600}},
+      }),
+    );
+    // The spacer inside the capture region now reserves exactly 44.
+    const spacer = tree.root.findAll(
+      n => n.type === 'View' && n.props.style && n.props.style.height === 44,
+    );
+    expect(spacer).toHaveLength(1);
+  });
+
+  test('measuring the header band positions the chrome overlay below it', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    // The header band is the only onLayout View inside the capture wrapper.
+    const band = captureWrappers(tree)[0].findAll(
+      n => n.type === 'View' && typeof n.props.onLayout === 'function',
+    )[0];
+    act(() =>
+      band.props.onLayout({nativeEvent: {layout: {height: 70, width: 600}}}),
+    );
+    const chrome = chromeOverlay(tree);
+    expect(chrome.props.style[1]).toMatchObject({top: 70});
+  });
+
+  test('a malformed layout event is ignored (no crash, no measurement)', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const band = captureWrappers(tree)[0].findAll(
+      n => n.type === 'View' && typeof n.props.onLayout === 'function',
+    )[0];
+    expect(() =>
+      act(() => {
+        band.props.onLayout({nativeEvent: {layout: {}}});
+        chromeOverlay(tree).props.onLayout({nativeEvent: {}});
+      }),
+    ).not.toThrow();
+    // Nothing measured -> the overlay stays at top 0 and the spacer at 0.
+    expect(chromeOverlay(tree).props.style[1]).toMatchObject({top: 0});
   });
 });
 
