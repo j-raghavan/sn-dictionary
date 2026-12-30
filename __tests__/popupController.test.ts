@@ -1,6 +1,8 @@
 import {
   showDefinition,
   showRecognizing,
+  showRelookup,
+  showSearch,
   hideDefinition,
   showSettings,
   closeSettings,
@@ -119,6 +121,37 @@ describe('popupController', () => {
     subscribe(s => seen.push(s as {editable?: boolean}));
     showDefinition({queriedFor: 'x', hits: [], loading: []});
     expect(seen[0].editable).toBeUndefined();
+  });
+});
+
+describe('popupController — search popup', () => {
+  const pies = {queriedFor: 'pies', hits: [], loading: []};
+
+  test('showSearch opens an editable, empty search', () => {
+    showSearch();
+    expect(getCurrentState()).toEqual({
+      visible: true,
+      kind: 'result',
+      result: {queriedFor: '', hits: [], loading: []},
+      editable: true,
+      search: true,
+    });
+  });
+
+  test('showRelookup stays in the search popup it came from', () => {
+    showSearch();
+    showRelookup(pies);
+    expect(getCurrentState()).toMatchObject({result: pies, editable: true, search: true});
+  });
+
+  test('showRelookup after a lasso or selection lookup is not a search', () => {
+    showDefinition(pies, 'OCR: pies', true);
+    showRelookup(pies);
+    expect(getCurrentState()).toMatchObject({editable: true});
+    expect(getCurrentState()).toHaveProperty('search', undefined);
+    hideDefinition();
+    showRelookup(pies);
+    expect(getCurrentState()).toHaveProperty('search', undefined);
   });
 });
 

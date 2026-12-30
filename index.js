@@ -30,6 +30,10 @@ import {
   registerDocSelectButton,
   DOC_SELECT_DEFINE_BUTTON_ID,
 } from './src/buttons/registerDocSelectButton';
+import {
+  registerSearchButton,
+  SEARCH_BUTTON_ID,
+} from './src/buttons/registerSearchButton';
 import {onNoteLassoDefine} from './src/handlers/onNoteLassoDefine';
 import {onDocSelectDefine} from './src/handlers/onDocSelectDefine';
 import {bootstrap} from './src/core/dict/sqlite/bootstrap';
@@ -69,6 +73,8 @@ import {
   hideDefinition,
   showDefinition,
   showRecognizing,
+  showRelookup,
+  showSearch,
 } from './src/ui/popupController';
 
 AppRegistry.registerComponent(appName, () => App);
@@ -288,6 +294,14 @@ const buttonsReady = Promise.all([
   }).catch(e => {
     logger.error(`[doc-define] DOC button registration failed: ${e.message}`);
   }),
+  registerSearchButton({
+    pluginManager: PluginManager,
+    initiallyEnabled: false,
+    onPress: showSearch,
+    logger,
+  }).catch(e => {
+    logger.error(`[search] toolbar button registration failed: ${e.message}`);
+  }),
 ]);
 
 const buttonsEnabled = {done: false};
@@ -302,6 +316,7 @@ const enableButtons = async () => {
   await Promise.all([
     PluginManager.setButtonState(NOTE_LASSO_DEFINE_BUTTON_ID, true),
     PluginManager.setButtonState(DOC_SELECT_DEFINE_BUTTON_ID, true),
+    PluginManager.setButtonState(SEARCH_BUTTON_ID, true),
   ]);
   logger.log('[startup] Lookup buttons enabled');
 };
@@ -480,8 +495,7 @@ bootstrap(bootstrapPorts, logger)
         }
       },
       relookup: async text => {
-        const res = await runtime.lookup.lookup(text);
-        showDefinition(res, undefined, true);
+        showRelookup(await runtime.lookup.lookup(text));
       },
       // F3 dictionary manager: the heavy logic (merge with the live
       // allSources + recompute the live `sources`) lives in the host-
@@ -512,7 +526,7 @@ bootstrap(bootstrapPorts, logger)
           () =>
             handle.listDictPrefs().then(rb =>
               logger.log(
-                `[settings] readback <- ` +
+                '[settings] readback <- ' +
                   rb
                     .map(x => `${x.prefKey}=${x.enabled ? 'on' : 'off'}`)
                     .join(' | '),

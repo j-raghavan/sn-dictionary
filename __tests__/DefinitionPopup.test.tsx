@@ -4,6 +4,7 @@
 // mis-resolves `Text` to `undefined` under React 19 + RN 0.79 +
 // react-test-renderer 19.
 jest.mock('react-native', () => ({
+  Keyboard: {dismiss: jest.fn()},
   View: 'View',
   Text: 'Text',
   ScrollView: 'ScrollView',
@@ -45,11 +46,14 @@ jest.mock('../src/native/penToolObserver', () => {
 
 import React from 'react';
 import {act, create, type ReactTestRenderer} from 'react-test-renderer';
+import {Keyboard} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
 import DefinitionPopup from '../src/ui/DefinitionPopup';
 import {
   showDefinition,
   showRecognizing,
+  showRelookup,
+  showSearch,
   showSettings,
   hideDefinition,
   setPopupActions,
@@ -1310,6 +1314,89 @@ const addActions = (
   setDictPrefs: async () => undefined,
   getKeepSources: async () => true,
   setKeepSources: async () => undefined,
+});
+
+describe('DefinitionPopup — search popup (toolbar button)', () => {
+  const field = (tree: ReactTestRenderer) => findByLabel(tree, 'OCR')[0];
+
+  // Look a word up the way index.js wires it, resolving to `result`.
+  const search = async (tree: ReactTestRenderer, result: LookupResult) => {
+    const relookup = jest.fn(async () => showRelookup(result));
+    setPopupActions(relookupActions(relookup));
+    act(() => field(tree).props.onChangeText(result.queriedFor));
+    await act(async () => findByLabel(tree, 'Look up')[0].props.onPress());
+    return relookup;
+  };
+
+  test('opens blank: plugin name, focused empty field, no not-found message', () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    expect(collectText(tree)).toContain('Dictionary');
+    expect(field(tree).props.value).toBe('');
+    expect(field(tree).props.autoFocus).toBe(true);
+    expect(collectText(tree)).not.toContain('No definition found for');
+    expect(findByLabel(tree, 'Add definition')).toHaveLength(0);
+    expect(findByLabel(tree, 'Edit recognized text')).toHaveLength(0);
+  });
+
+  test('a lookup shows the result, hides the keyboard and keeps the field for the next word', async () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    (Keyboard.dismiss as jest.Mock).mockClear();
+    const relookup = await search(tree, found('PL-EN', 'pies', 'dog'));
+    expect(relookup).toHaveBeenCalledWith('pies');
+    expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+    expect(collectText(tree)).toContain('dog');
+    expect(field(tree).props.value).toBe('pies');
+    expect(field(tree).props.selectTextOnFocus).toBe(true);
+    expect((await search(tree, found('PL-EN', 'kot', 'cat'))).mock.calls).toEqual([['kot']]);
+    expect(collectText(tree)).toContain('cat');
+  });
+
+  test('the keyboard submit key runs the lookup', async () => {
+    const relookup = jest.fn(async () => undefined);
+    setPopupActions(relookupActions(relookup));
+    const tree = renderPopup();
+    act(() => showSearch());
+    act(() => field(tree).props.onChangeText(' pies '));
+    await act(async () => field(tree).props.onSubmitEditing());
+    expect(relookup).toHaveBeenCalledWith('pies');
+  });
+
+  test('an unknown word reports not-found and offers Add definition', async () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    await search(tree, notFound('xyzzy'));
+    expect(collectText(tree)).toContain('No definition found for "xyzzy".');
+    expect(findByLabel(tree, 'Add definition')).toHaveLength(1);
+  });
+
+  test('reopening starts blank even if the last word was never looked up', () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    act(() => field(tree).props.onChangeText('half-typed'));
+    act(() => hideDefinition());
+    act(() => showSearch());
+    expect(field(tree).props.value).toBe('');
+  });
+
+  test('Settings -> Back returns to the search result without raising the keyboard', async () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    await search(tree, found('PL-EN', 'pies', 'dog'));
+    act(() => findByLabel(tree, 'Settings')[0].props.onPress());
+    await act(async () => findByLabel(tree, 'Back')[0].props.onPress());
+    expect(field(tree).props.value).toBe('pies');
+    expect(field(tree).props.autoFocus).toBe(false);
+  });
+
+  test('a later selection lookup is back in display mode', () => {
+    const tree = renderPopup();
+    act(() => showSearch());
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting'), undefined, true));
+    expect(findByLabel(tree, 'OCR')).toHaveLength(0);
+    expect(findByLabel(tree, 'Edit recognized text')).toHaveLength(1);
+  });
 });
 
 describe('DefinitionPopup — add-word form', () => {

@@ -11,6 +11,7 @@ A Supernote plugin that adds offline English-word lookup to handwritten notes an
 
 ## Features
 
+- **Search without selecting.** Open the toolbar's **Plugins** menu in a note or document and tap **Dictionary**: the same popup opens with an empty field. Type the word, or write it with the Supernote's handwriting keyboard.
 - **Two entry gestures, one popup.** Lasso handwritten or already-recognised text on a note page → tap **Lookup** in the lasso toolbar; or select text in the PDF reader → tap **Lookup** in the selection toolbar. Both flows feed the same on-device dictionary and render in the same structured popup.
 - **Real WordNet content + thesaurus.** 149,535 Princeton WordNet 2.x definitions (BSD-style license) plus an English synonym/antonym thesaurus from Open English WordNet 2023 (CC BY 4.0) and the Moby Thesaurus (public domain), built into a single prebuilt SQLite `base.db` that ships inside the `.snplg` and is opened on-device by the native SQLite engine. No network at runtime; lookup is one indexed `SELECT` (no per-reload parse).
 - **OCR-aware.** When you lasso handwriting, the plugin runs the firmware's stroke recogniser (`recognizeElements`) before the lookup, so the popup shows what was *recognised* alongside the matching definition. Saved-and-reloaded handwriting (`trailLink`) and recognised titles (`title`) are covered by the same path — not just freshly-drawn strokes.
@@ -63,6 +64,16 @@ By design, **the plugin is pure read** — it never modifies the page, never del
 3. Drag-select a word.
 4. Tap **Lookup** in the selection toolbar that appears.
 5. Read the definition. Tap **Close** when done.
+
+### Search (notes and documents)
+
+For a word that isn't on the page, for example one you can't remember while writing:
+
+1. Open the toolbar's **Plugins** menu and tap **Dictionary**.
+2. Type the word, or switch the keyboard to **Handwriting** and write it.
+3. Tap **Look up**. The field stays open, so you can go straight to the next word.
+
+To find an English word from your own language, add a dictionary in that direction (e.g. Polish → English) to `MyStyle/SnDict/`. Searched words are not added to the lookup history.
 
 Lookup is ready in well under a second after the plugin process spins up — the native SQLite engine just opens the prebuilt `base.db` (no parse, no in-memory index build), and every lookup is a single indexed `SELECT`. (Measured ~250 ms to Lookup-ready on a note re-open; ADR-0007.)
 

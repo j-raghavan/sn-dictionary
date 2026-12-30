@@ -2,6 +2,7 @@ import {
   detectLocale,
   localizedButtonName,
   localizedPluginName,
+  pluginName,
   t,
   __testing__,
 } from '../src/i18n/i18n';
@@ -304,6 +305,13 @@ describe('normaliseLocale', () => {
 });
 
 describe('localizedButtonName / localizedPluginName', () => {
+  test('pluginName picks one locale and falls back to English', () => {
+    expect(pluginName()).toBe('Dictionary');
+    expect(pluginName('de')).toBe('Wörterbuch');
+    expect(pluginName('zh-CN')).toBe('词典');
+    expect(pluginName('xx_YY')).toBe('Dictionary');
+  });
+
   test('button name is a JSON-encoded {locale: name} map covering every UI locale', () => {
     const parsed = JSON.parse(localizedButtonName());
     expect(parsed.en).toBe('Lookup');
