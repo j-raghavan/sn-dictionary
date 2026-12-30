@@ -22,9 +22,9 @@ jobs:
           java-version: '17'
           cache: gradle
       - run: npm ci
-      - name: Test native importer
+      - name: Test native code
         working-directory: android
-        run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest --tests com.sndict.imports.StarDictImporterTest
+        run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest --tests com.sndict.imports.StarDictImporterTest --tests com.sndict.ui.PinFrameTest
 
   lint:
     name: Lint

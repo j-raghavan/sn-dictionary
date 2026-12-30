@@ -3,6 +3,8 @@ package com.sndict.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.widget.ScrollView
 import androidx.core.view.children
 import com.facebook.react.bridge.Arguments
@@ -75,6 +77,25 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
     canvas.restore()
   }
 
+  private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+    color = Color.DKGRAY
+  }
+
+  private fun drawFrame(canvas: Canvas) {
+    val scale = resources.displayMetrics.density
+    framePaint.strokeWidth = (PinFrame.STROKE * scale).toFloat()
+    PinFrame.sides(canvas.width.toDouble(), canvas.height.toDouble(), scale.toDouble())
+      .forEach { side ->
+        val path = Path()
+        path.moveTo(side.first().x.toFloat(), side.first().y.toFloat())
+        side.drop(1).forEach { path.lineTo(it.x.toFloat(), it.y.toFloat()) }
+        canvas.drawPath(path, framePaint)
+      }
+  }
+
   // Where the visible body text ends. A maximized popup stretches the body to
   // fill the card, and the blank space under a short entry would be pinned as a
   // large white block. Keeps the same gap below the text as above it.
@@ -106,11 +127,14 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
       return
     }
     try {
-      val bitmap = Bitmap.createBitmap(w, outH, Bitmap.Config.ARGB_8888)
+      val pad = (PinFrame.PADDING * resources.displayMetrics.density).toInt()
+      val bitmap =
+        Bitmap.createBitmap(w + 2 * pad, outH + 2 * pad, Bitmap.Config.ARGB_8888)
       val canvas = Canvas(bitmap)
-      // Fill white first: the overlay may be transparent, and a note picture
-      // element wants an opaque white background on e-ink, not black.
-      canvas.drawColor(Color.WHITE)
+      // The overlay may be transparent, so fill the background first.
+      canvas.drawColor(PAPER_WHITE)
+      drawFrame(canvas)
+      canvas.translate(pad.toFloat(), pad.toFloat())
       drawSlice(canvas, 0, bandTop, 0)
       drawSlice(canvas, bandBottom, end, bandTop)
       // The host sandbox blocks /sdcard; filesDir is whitelisted and is where
@@ -123,6 +147,7 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
       val written = FileOutputStream(file).use { out ->
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
       }
+      val (imageWidth, imageHeight) = bitmap.width to bitmap.height
       bitmap.recycle()
       if (!written) {
         file.delete()
@@ -133,8 +158,8 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
       payload.putBoolean("success", true)
       payload.putInt("nonce", nonce)
       payload.putString("path", file.absolutePath)
-      payload.putInt("width", w)
-      payload.putInt("height", outH)
+      payload.putInt("width", imageWidth)
+      payload.putInt("height", imageHeight)
       emit(payload)
     } catch (e: Throwable) {
       // Never throw across the bridge; report a typed failure instead.
@@ -145,6 +170,11 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
   private companion object {
     // nativeID of the reserved band, a direct child (DefinitionPopup.tsx).
     const val SKIP_BAND_ID = "sndict-pin-skip"
+
+    // The note app's own pen white (0xFE), the one shade it draws over the page
+    // template. Measured on a Manta: a grid shows through 255 and through every
+    // grey tried from 253 to 224, and is fully hidden by 254.
+    val PAPER_WHITE = Color.rgb(0xFE, 0xFE, 0xFE)
   }
 }
 
