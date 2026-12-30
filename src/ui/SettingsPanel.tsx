@@ -5,6 +5,7 @@ import type {DictPref} from '../core/dict/sqlite/settings';
 import {exportRootParent} from '../core/dict/sqlite/exportDbs';
 import ExportSection from './ExportSection';
 import {popupStyles as styles} from './popupStyles';
+import {APP_VERSION} from '../version';
 import {t} from '../i18n/i18n';
 
 // The Settings-Panel dictionary manager (F3). Renders INSIDE styles.card —
@@ -386,6 +387,13 @@ export default function SettingsPanel(props: {
         {/* BACKUP — export all DBs. ExportSection renders its own section
             title + controls, or null when the export ports aren't wired. */}
         <ExportSection rootParent={exportRootParent()} />
+
+        {/* Build version — a small muted footer line. Sourced from
+            src/version.ts, which buildPlugin.sh regenerates from
+            package.json on every build (single source of truth). */}
+        <Text style={styles.settingsVersion} testID="sndict-version">
+          v{APP_VERSION}
+        </Text>
       </ScrollView>
     </View>
   );
