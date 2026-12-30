@@ -38,7 +38,9 @@ import {
 import {onNoteLassoDefine} from './src/handlers/onNoteLassoDefine';
 import {onDocSelectDefine} from './src/handlers/onDocSelectDefine';
 import {bootstrap} from './src/core/dict/sqlite/bootstrap';
+import {createDeferredLookup} from './src/core/deferredLookup';
 import {createPinToPageEngine} from './src/core/pin/pinToPageEngine';
+import {createSdkPinPort} from './src/sdk/pinPort';
 import {createRnProvisionPorts} from './src/core/dict/sqlite/provisionRnPorts';
 import {createRnImportPorts} from './src/core/dict/sqlite/importRnPorts';
 import {createRnCsvImportPorts} from './src/core/dict/sqlite/importCsvRnPorts';
@@ -77,6 +79,7 @@ import {
   showRecognizing,
   showRelookup,
   showSearch,
+  watchPopup,
 } from './src/ui/popupController';
 
 AppRegistry.registerComponent(appName, () => App);
@@ -227,75 +230,23 @@ const openHistoryDb = async () => {
 };
 let historyQueue = Promise.resolve();
 
-// #57 Pin-to-page. DEVICE-UNVERIFIED thin real-SDK binding for the host-tested
-// engine. The engine owns the ORDER and policy; this only translates each step
-// into the SDK call the device spike verified (createElement/insertElements on
-// PluginCommAPI/PluginFileAPI, saveCurrentNote on PluginNoteAPI). getPageSize
-// returns page PIXELS under 0.2.x; it and the page/path getters are normalised
-// to the engine's plain shapes, tolerating either a bare value or an
-// {data}-wrapped APIResponse. The bounds probe is the lasso-extent sequence
-// (getElements is EMR-scaled and unreliable): lasso the whole page, read the
-// extent, then clear the lasso box; any failure or empty extent -> [] so the
-// pin still lands with a default margin.
-const unwrapValue = v => (v && typeof v === 'object' && 'data' in v ? v.data : v);
-const probeExtent = async pageSize => {
-  try {
-    await PluginCommAPI.lassoElements({
-      left: 0,
-      top: 0,
-      right: pageSize.width,
-      bottom: pageSize.height,
-    });
-    const rect = unwrapValue(await PluginCommAPI.getLassoRect());
-    // Clear the probe's selection box so it doesn't linger on the page.
-    await PluginCommAPI.setLassoBoxState(2);
-    if (
-      rect &&
-      typeof rect.left === 'number' &&
-      typeof rect.top === 'number' &&
-      typeof rect.right === 'number' &&
-      typeof rect.bottom === 'number' &&
-      rect.right > rect.left &&
-      rect.bottom > rect.top
-    ) {
-      return [
-        {
-          left: rect.left,
-          top: rect.top,
-          right: rect.right,
-          bottom: rect.bottom,
-        },
-      ];
-    }
-    return [];
-  } catch (e) {
-    logger.log(`[pin] bounds probe failed, using default margin: ${e.message}`);
-    return [];
-  }
-};
-const pinToPage = createPinToPageEngine({
-  getCurrentFilePath: async () => unwrapValue(await PluginCommAPI.getCurrentFilePath()),
-  getCurrentPageNum: async () => unwrapValue(await PluginCommAPI.getCurrentPageNum()),
-  getPageSize: async (notePath, page) => {
-    const s = unwrapValue(await PluginFileAPI.getPageSize(notePath, page));
-    return {width: s.width, height: s.height};
-  },
-  probeExtent,
-  createElement: type => PluginCommAPI.createElement(type),
-  saveCurrentNote: () => PluginNoteAPI.saveCurrentNote(),
-  insertElements: (notePath, page, els) =>
-    PluginFileAPI.insertElements(notePath, page, els),
-  reloadFile: () => PluginCommAPI.reloadFile(),
-  lassoElements: rect => PluginCommAPI.lassoElements(rect),
-});
+// #57 Pin-to-page: the tested engine over the tested SDK adapter.
+const pinToPage = createPinToPageEngine(
+  createSdkPinPort(
+    {comm: PluginCommAPI, file: PluginFileAPI, note: PluginNoteAPI},
+    logger,
+  ),
+  {logger},
+);
 
-// Captured by the handlers; set when bootstrap resolves — which is NOW
-// fast: bootstrap returns as soon as base + user + already-imported are
-// ready (sideload imports run DETACHED and splice into handle.sources
-// live, rather than blocking the resolve). So runtime.lookup is set
-// quickly after enableButtons, instead of only after every import
-// finishes — closing the long null-lookup window.
-const runtime = {lookup: null};
+// How long a lookup waits for the engine (engineReady, below) to start. Longer
+// than PERM_WAIT_MS, so an unanswered permission dialog still ends in a result;
+// only an unanswered keep/delete dialog, which has no bound, runs it out.
+const ENGINE_WAIT_MS = PERM_WAIT_MS + 30000;
+const engineLookup = createDeferredLookup(
+  () => engineReady.then(handle => handle.lookup),
+  ENGINE_WAIT_MS,
+);
 
 // --- buttons: register FIRST, then enable after registration ---------
 // The "Plugin button is not exists!" race was setButtonState firing
@@ -305,19 +256,23 @@ const noteHandlerDeps = {
   comm: PluginCommAPI,
   view: PluginManager,
   file: PluginFileAPI,
-  lookup: {lookup: (...args) => runtime.lookup.lookup(...args)},
+  lookup: engineLookup,
   showRecognizing,
   // Editable (editable === true): the popup shows the recognized word
   // with a pencil so the user can fix a mis-recognised word.
   showResult: (result, ocrLabel) => showDefinition(result, ocrLabel, true),
   hidePopup: hideDefinition,
+  watchPopup,
   logger,
 };
 
 const docHandlerDeps = {
   doc: PluginDocAPI,
   view: PluginManager,
-  lookup: {lookup: (...args) => runtime.lookup.lookup(...args)},
+  lookup: engineLookup,
+  showRecognizing,
+  hidePopup: hideDefinition,
+  watchPopup,
   // Editable too: the selected text is often an inflected form, and the
   // user needs to edit it down to the dictionary form (#42).
   showResult: result => showDefinition(result, undefined, true),
@@ -531,10 +486,9 @@ const bootstrapPorts = {
   enableButtons,
 };
 
-bootstrap(bootstrapPorts, logger)
+const engineReady = bootstrap(bootstrapPorts, logger);
+engineReady
   .then(handle => {
-    runtime.lookup = handle.lookup;
-
     // Register the popup actions (Designer ruling 1/2): the popup calls
     // these without importing the engine. Source->lang resolution + the
     // 'und' short-circuit live INSIDE lookupThesaurus (IV-1 preserved).
@@ -559,7 +513,15 @@ bootstrap(bootstrapPorts, logger)
         }
       },
       relookup: async text => {
-        showRelookup(await runtime.lookup.lookup(text));
+        const popup = watchPopup();
+        try {
+          const result = await popup.whileOpen(handle.lookup.lookup(text));
+          if (result !== null) {
+            showRelookup(result);
+          }
+        } finally {
+          popup.stop();
+        }
       },
       // F3 dictionary manager: the heavy logic (merge with the live
       // allSources + recompute the live `sources`) lives in the host-
@@ -753,10 +715,13 @@ bootstrap(bootstrapPorts, logger)
           logger,
         ),
       // #57 Pin-to-page: the component captures its visible slice to a PNG and
-      // hands {pngPath, width, height} here; the host-tested engine (built
-      // above with the real SDK) drops it onto the page additively and
-      // pre-selects it. DEVICE-UNVERIFIED (the SDK calls run only on-device).
-      pinToPage,
+      // hands {pngPath, width, height} here; the engine adds it to the page and
+      // pre-selects it. The popup only shows "Couldn't pin", so log the reason.
+      pinToPage: capture =>
+        pinToPage(capture).catch(e => {
+          logger.error(`[pin] ${e.message}`);
+          throw e;
+        }),
       // No `notify` port: export/restore outcomes surface as the inline banner
       // ExportSection renders. The native showRattaDialog is a TWO-button
       // confirm, so using it for a one-action acknowledgement showed two

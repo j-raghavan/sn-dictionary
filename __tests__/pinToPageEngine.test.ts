@@ -97,10 +97,10 @@ describe('pinToPageEngine - happy path', () => {
     expect(calls).toContain('lassoElements(213,28,787,465)');
   });
 
-  it('honours a custom halo', async () => {
+  it('honours a custom halo, kept inside the page', async () => {
     const {port, calls} = makePort();
     await createPinToPageEngine(port, {halo: 50})(PNG);
-    expect(calls).toContain('lassoElements(175,-10,825,503)');
+    expect(calls).toContain('lassoElements(175,0,825,503)');
   });
 
   it('passes a custom widthFraction through to computePinRect', async () => {
@@ -149,6 +149,16 @@ describe('pinToPageEngine - bounds probe (best-effort)', () => {
     expect(el.picture?.rect).toEqual(RECT);
   });
 
+  // The lasso selects everything in its rect: with writing under the image, a
+  // drag or delete would take the writing too.
+  it('leaves the image unselected when it had to land on existing content', async () => {
+    const full: Rect[] = [{left: 0, top: 0, right: 1000, bottom: 1500}];
+    const {port, calls, inserted} = makePort({probeExtent: () => full});
+    await createPinToPageEngine(port)(PNG);
+    expect(inserted).toHaveLength(1);
+    expect(calls.some(c => c.startsWith('lassoElements'))).toBe(false);
+  });
+
   it('awaits an async probe that resolves bounds', async () => {
     const existing: Rect[] = [{left: 0, top: 0, right: 1000, bottom: 750}];
     const {port, el} = makePort({probeExtent: async () => existing});
@@ -181,22 +191,34 @@ describe('pinToPageEngine - reject propagation (F3-FR4)', () => {
     expect(inserted).toHaveLength(0);
   });
 
-  it('rejects when reloadFile rejects', async () => {
-    const {port} = makePort({
-      reloadFile: async () => {
-        throw new Error('reload failed');
-      },
-    });
-    await expect(createPinToPageEngine(port)(PNG)).rejects.toThrow('reload failed');
-  });
+  // The image is on the page by then, so a reported failure invites a retry
+  // that inserts a second copy.
+  it.each(['reloadFile', 'lassoElements'] as const)(
+    'still succeeds, and logs, when %s fails after the insert',
+    async step => {
+      const warn = jest.fn();
+      const {port, inserted} = makePort({
+        [step]: async () => {
+          throw new Error('refused');
+        },
+      });
+      await expect(
+        createPinToPageEngine(port, {logger: {warn}})(PNG),
+      ).resolves.toBeUndefined();
+      expect(inserted).toHaveLength(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(step));
+    },
+  );
 
-  it('rejects when lassoElements rejects', async () => {
-    const {port} = makePort({
-      lassoElements: async () => {
-        throw new Error('lasso failed');
+  it('still pre-selects the image when the reload fails', async () => {
+    const {port, calls} = makePort({
+      reloadFile: async () => {
+        throw new Error('refused');
       },
     });
-    await expect(createPinToPageEngine(port)(PNG)).rejects.toThrow('lasso failed');
+    await createPinToPageEngine(port)(PNG);
+    expect(calls).toContain('lassoElements(213,28,787,465)');
   });
 
   it('rejects when getPageSize rejects', async () => {

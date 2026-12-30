@@ -2,7 +2,7 @@
 // slice onto the current note page as an erasable image element.
 //
 // The ORDER and policy live here (host-tested with a fake port); every
-// device/SDK specific is behind the injected `PinPort`, so index.js only has
+// device/SDK specific is behind the injected `PinPort`, so src/sdk/pinPort.ts only has
 // to translate the real SDK calls into this shape. The placement geometry is
 // the pure `computePinRect` (host-tested to the branch).
 //
@@ -10,11 +10,18 @@
 // engine encodes exactly:
 //   createElement(TYPE_PICTURE) -> set {pageNum, layerNum:0, picture:
 //   {picturePath, rect}} -> saveCurrentNote -> insertElements (ADDITIVE) ->
-//   reloadFile -> lassoElements(rect + halo) to pre-select.
+//   reloadFile -> lassoElements(rect + halo) to pre-select, unless existing
+//   content would be selected with it.
 // It NEVER reads-and-rewrites existing content (INV1): the only mutation is
 // the single additive insertElements.
 
-import {computePinRect, type Rect, type Size} from './computePinRect';
+import type {Logger} from '../../sdk/types';
+import {
+  computePinRect,
+  overlapArea,
+  type Rect,
+  type Size,
+} from './computePinRect';
 
 // Element.TYPE_PICTURE === 200 (sn-plugin-lib model/Element).
 export const TYPE_PICTURE = 200;
@@ -37,14 +44,14 @@ export type PinElement = {
 };
 
 // The SDK surface the engine drives, injected so the order/policy is
-// host-testable. Each method maps 1:1 to a real SDK call (wired in index.js).
+// host-testable. Each method maps 1:1 to a real SDK call (src/sdk/pinPort.ts).
 // Methods may be sync or async; the engine awaits each.
 export type PinPort = {
   getCurrentFilePath(): Promise<string> | string;
   getCurrentPageNum(): Promise<number> | number;
   getPageSize(notePath: string, page: number): Promise<Size> | Size;
   // BEST-EFFORT probe of existing page-element bounds (the lasso-extent
-  // sequence; see index.js). Returns [] when there is nothing to avoid or the
+  // sequence; see src/sdk/pinPort.ts). Returns [] when there is nothing to avoid or the
   // probe is unavailable; may throw (the engine treats that as []).
   probeExtent(pageSize: Size): Promise<Rect[]> | Rect[];
   createElement(type: number): Promise<PinElement> | PinElement;
@@ -64,11 +71,14 @@ export type PinDeps = {
   // Pinned-image width as a fraction of page width (passed through to
   // computePinRect; default there is 0.55).
   widthFraction?: number;
+  // Records a best-effort step that failed after the image was inserted.
+  logger?: Pick<Logger, 'warn'>;
 };
 
 // Build the pinToPage implementation around an injected port. The returned
 // function REJECTS if any required SDK call rejects (the component surfaces
-// that inline and stays open); only the bounds probe is best-effort.
+// that inline and stays open). The bounds probe, and everything after the
+// insert, are best-effort.
 export const createPinToPageEngine = (
   port: PinPort,
   deps: PinDeps = {},
@@ -107,12 +117,29 @@ export const createPinToPageEngine = (
     // modify call exists on the port (INV1).
     await port.saveCurrentNote();
     await port.insertElements(notePath, page, [el]);
-    await port.reloadFile();
-    await port.lassoElements({
-      left: rect.left - halo,
-      top: rect.top - halo,
-      right: rect.right + halo,
-      bottom: rect.bottom + halo,
-    });
+    // The image is on the page by now. Reporting a later failure as a failed
+    // pin would invite a retry that inserts a second copy.
+    const bestEffort = async (name: string, step: () => unknown) => {
+      try {
+        await step();
+      } catch (e) {
+        deps.logger?.warn(
+          `[pin] image inserted, but ${name}: ${(e as Error).message}`,
+        );
+      }
+    };
+    await bestEffort('reloadFile', () => port.reloadFile());
+    const selection: Rect = {
+      left: Math.max(0, rect.left - halo),
+      top: Math.max(0, rect.top - halo),
+      right: Math.min(pageSize.width, rect.right + halo),
+      bottom: Math.min(pageSize.height, rect.bottom + halo),
+    };
+    // The lasso takes everything in its rect. If the page was too full to place
+    // the image clear of existing content, selecting it would select that
+    // content as well, and a delete would remove the user's writing.
+    if (existing.every(e => overlapArea(selection, e) === 0)) {
+      await bestEffort('lassoElements', () => port.lassoElements(selection));
+    }
   };
 };

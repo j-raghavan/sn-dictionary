@@ -2,8 +2,14 @@ import {
   onNoteLassoDefine,
   type DefineDeps,
 } from '../src/handlers/onNoteLassoDefine';
-import {release, tryAcquire} from '../src/core/reentrancyGuard';
+import {isBusy, release, tryAcquire} from '../src/core/reentrancyGuard';
 import type {LookupResult} from '../src/core/lookup';
+import {
+  __testing__,
+  hideDefinition,
+  showRecognizing as openPopup,
+  watchPopup,
+} from '../src/ui/popupController';
 
 const ok = <T>(result: T) => ({success: true, result});
 const fail = (message: string) => ({
@@ -33,8 +39,8 @@ const buildDeps = (overrides: Partial<DefineDeps> = {}): DefineDeps => {
       return true;
     }),
   };
-  const showRecognizing = jest.fn();
-  const hidePopup = jest.fn();
+  const showRecognizing = jest.fn(openPopup);
+  const hidePopup = jest.fn(hideDefinition);
   const deps: DefineDeps = {
     comm: {
       getLassoElementTypeCounts: jest.fn(async () => {
@@ -75,6 +81,7 @@ const buildDeps = (overrides: Partial<DefineDeps> = {}): DefineDeps => {
     showRecognizing,
     showResult,
     hidePopup,
+    watchPopup,
     logger: {log: jest.fn(), warn: jest.fn(), error: jest.fn()},
     ...overrides,
   };
@@ -85,6 +92,7 @@ const buildDeps = (overrides: Partial<DefineDeps> = {}): DefineDeps => {
 
 beforeEach(() => {
   release();
+  __testing__.reset();
   jest.clearAllMocks();
 });
 
@@ -448,5 +456,71 @@ describe('onNoteLassoDefine', () => {
     expect(outcome).toBe('failed');
     expect(deps.showResult).not.toHaveBeenCalled();
     expect(deps.view.closePluginView).toHaveBeenCalled();
+  });
+
+  test('closing the popup frees the next lookup and drops the late result', async () => {
+    let finish!: (r: LookupResult) => void;
+    let update: ((s: LookupResult) => void) | undefined;
+    const late: LookupResult = {queriedFor: 'hello', hits: [], loading: []};
+    const deps = buildDeps({
+      lookup: {
+        lookup: jest.fn((_t, onUpdate) => {
+          update = onUpdate;
+          return new Promise<LookupResult>(resolve => {
+            finish = resolve;
+          });
+        }),
+      },
+    });
+    const running = onNoteLassoDefine(deps);
+    await new Promise(resolve => setImmediate(resolve));
+    hideDefinition();
+    expect(await running).toBe('dismissed');
+    expect(isBusy()).toBe(false);
+    expect(deps.view.closePluginView).not.toHaveBeenCalled();
+    expect(deps.comm.setLassoBoxState).toHaveBeenCalledWith(2);
+    update?.(late);
+    finish(late);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(deps.showResult).not.toHaveBeenCalled();
+  });
+
+  test('closing while OCR is still running frees the next lookup at once', async () => {
+    const deps = buildDeps();
+    deps.comm.recognizeElements = jest.fn(() => new Promise<never>(() => undefined));
+    const running = onNoteLassoDefine(deps);
+    await new Promise(resolve => setImmediate(resolve));
+    hideDefinition();
+    expect(await running).toBe('dismissed');
+    expect(isBusy()).toBe(false);
+    expect(deps.comm.setLassoBoxState).toHaveBeenCalledTimes(1);
+  });
+
+  // Pin to page uses the lasso too, and can start on the first hit.
+  test('releases the lasso once, right after OCR, not after a slow lookup', async () => {
+    const deps = buildDeps({
+      lookup: {lookup: jest.fn(() => new Promise<LookupResult>(() => undefined))},
+    });
+    const running = onNoteLassoDefine(deps);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(deps.lookup.lookup).toHaveBeenCalled();
+    expect(deps.comm.setLassoBoxState).toHaveBeenCalledTimes(1);
+    hideDefinition();
+    await running;
+    expect(deps.comm.setLassoBoxState).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['succeeds', async () => ok('hello')],
+    ['fails', async () => fail('ocr boom')],
+  ])('closing during OCR that then %s skips the lookup', async (_n, ocr) => {
+    const deps = buildDeps();
+    deps.comm.recognizeElements = jest.fn(() => {
+      hideDefinition();
+      return ocr();
+    });
+    expect(await onNoteLassoDefine(deps)).toBe('dismissed');
+    expect(deps.lookup.lookup).not.toHaveBeenCalled();
+    expect(deps.view.closePluginView).not.toHaveBeenCalled();
   });
 });

@@ -3,6 +3,7 @@ import type {DictLookup, LookupResult} from '../core/lookup';
 import type {APIResponse, Logger} from '../sdk/types';
 import {unwrap} from '../sdk/unwrap';
 import {safeClosePluginView, type ClosablePluginView} from '../sdk/closeView';
+import type {PopupWatch} from '../ui/popupController';
 import {t} from '../i18n/i18n';
 
 const LASSO_BOX_STATE_RELEASED = 2;
@@ -87,6 +88,8 @@ export type DefineDeps = {
   // nothing useful. The host overlay is then closed by the finally
   // block via safeClosePluginView.
   hidePopup: () => void;
+  // Tells the handler when the user closes the popup it opened.
+  watchPopup: () => PopupWatch;
   logger: Logger;
 };
 
@@ -95,6 +98,7 @@ export type DefineOutcome =
   | 'busy'
   | 'empty-lasso'
   | 'recognize-empty'
+  | 'dismissed'
   | 'failed';
 
 const ocrLassoedStrokes = async (deps: DefineDeps): Promise<string> => {
@@ -151,6 +155,12 @@ export const onNoteLassoDefine = async (
   // (matching the sn-shapes / sn-mindmap pattern). On every other
   // exit path we close in the finally block.
   let popupShown = false;
+  let watch: PopupWatch | undefined;
+  // Released once: a second release could clear a lasso made since then, by
+  // the user or by a pin.
+  let lassoReleased: Promise<void> | undefined;
+  const releaseLasso = (): Promise<void> =>
+    (lassoReleased ??= safeReleaseLassoBox(deps.comm, deps.logger));
 
   try {
     const counts = unwrap(
@@ -175,8 +185,16 @@ export const onNoteLassoDefine = async (
     // dismissal path, not the host's auto-close.
     deps.showRecognizing();
     popupShown = true;
+    const popup = (watch = deps.watchPopup());
 
-    const recognized = (await ocrLassoedStrokes(deps)).trim();
+    const ocrText = await popup.whileOpen(ocrLassoedStrokes(deps));
+    if (ocrText === null) {
+      return 'dismissed';
+    }
+    // The strokes are read, so let go of the lasso now, not after the slowest
+    // dictionary: Pin to page uses it too. Not awaited, to keep the popup fast.
+    releaseLasso();
+    const recognized = ocrText.trim();
     if (recognized.length === 0) {
       deps.logger.warn(
         '[define:recognize] empty / whitespace-only result',
@@ -192,13 +210,25 @@ export const onNoteLassoDefine = async (
     // the freshly-arrived hit. The first onUpdate snapshot
     // transitions the popup from 'recognizing' to 'result' kind.
     const ocrLabel = `${t('popup.ocr')}: ${recognized}`;
-    const result = await deps.lookup.lookup(recognized, snapshot => {
-      deps.showResult(snapshot, ocrLabel);
-    });
+    const result = await popup.whileOpen(
+      deps.lookup.lookup(recognized, snapshot => {
+        if (!popup.isClosed()) {
+          deps.showResult(snapshot, ocrLabel);
+        }
+      }),
+    );
+    if (result === null) {
+      return 'dismissed';
+    }
     deps.showResult(result, ocrLabel);
     return 'ok';
   } catch (e) {
     deps.logger.error(`[define] pipeline crashed: ${(e as Error).message}`);
+    // Already closed by the user, view included: closing again could hit
+    // whatever they opened next.
+    if (watch?.isClosed()) {
+      return 'dismissed';
+    }
     // Showed "Recognizing…" early so the user got immediate
     // feedback. On a crash that follows, dismiss it and let the
     // finally block close the host overlay — leaving a stale
@@ -212,12 +242,13 @@ export const onNoteLassoDefine = async (
     // state:stop transition can suspend the JS context and the
     // assignment may never run — see sn-formula/src/spike.ts:438-446.
     release();
+    watch?.stop();
     // Release the lasso state on EVERY path that owns it. Skipping
     // it leaves the lasso toolbar stuck on-screen and the host's
     // gesture chain dangling — pen taps stop landing until the user
     // exits the note (sn-formula/src/spike.ts:329-335). This must
     // run for empty-lasso, recognize-empty, failed, AND ok.
-    await safeReleaseLassoBox(deps.comm, deps.logger);
+    await releaseLasso();
     if (!popupShown) {
       await safeClosePluginView(deps.view, deps.logger);
     }

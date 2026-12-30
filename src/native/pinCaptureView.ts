@@ -1,4 +1,4 @@
-// DEVICE-UNVERIFIED. Bridge to the native pin-capture view
+// Device-only. Bridge to the native pin-capture view
 // (SnDictPinCaptureView.kt). It is a self-capturing wrapper: a
 // ReactViewGroup that, on a change to a nonzero `captureNonce`, draws
 // itself (and all its descendants) to a software Bitmap via
@@ -37,7 +37,7 @@ export type PinCaptureProps = ViewProps & {
 };
 
 // Resolved once: null when the native component can't be required (jest,
-// off-device, or the ViewManager isn't registered). Callers treat null as
+// off-device). Callers treat null as
 // "no capture available" and fall back to a plain View wrapper.
 let cached: React.ComponentType<PinCaptureProps> | null | undefined;
 
@@ -46,7 +46,9 @@ export const getPinCaptureView =
     if (cached === undefined) {
       try {
         const {requireNativeComponent} = require('react-native');
-        cached = requireNativeComponent<PinCaptureProps>('SnDictPinCapture');
+        cached = requireNativeComponent(
+          'SnDictPinCapture',
+        ) as React.ComponentType<PinCaptureProps>;
       } catch {
         cached = null;
       }

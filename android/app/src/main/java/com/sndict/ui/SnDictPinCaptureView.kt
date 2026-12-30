@@ -3,6 +3,8 @@ package com.sndict.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.widget.ScrollView
+import androidx.core.view.children
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.common.MapBuilder
@@ -10,11 +12,12 @@ import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.ViewGroupManager
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.uimanager.events.RCTEventEmitter
+import com.facebook.react.uimanager.util.ReactFindViewUtil
 import com.facebook.react.views.view.ReactViewGroup
 import java.io.File
 import java.io.FileOutputStream
 
-// DEVICE-VERIFIED-PENDING (#57). A self-capturing wrapper view: when JS bumps
+// #57. A self-capturing wrapper view: when JS bumps
 // the `captureNonce` prop to a new nonzero value, it draws ITSELF (and all its
 // descendants) to a software Bitmap via View.draw(Canvas), writes a PNG to the
 // plugin's filesDir, and emits an `onCaptured` direct event back to JS.
@@ -60,6 +63,28 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
     emit(payload)
   }
 
+  // Draws this view's rows [top, bottom) at `destTop` on the canvas.
+  private fun drawSlice(canvas: Canvas, top: Int, bottom: Int, destTop: Int) {
+    if (bottom <= top) {
+      return
+    }
+    canvas.save()
+    canvas.translate(0f, (destTop - top).toFloat())
+    canvas.clipRect(0, top, width, bottom)
+    draw(canvas)
+    canvas.restore()
+  }
+
+  // Where the visible body text ends. A maximized popup stretches the body to
+  // fill the card, and the blank space under a short entry would be pinned as a
+  // large white block. Keeps the same gap below the text as above it.
+  private fun contentEnd(bandBottom: Int, h: Int): Int {
+    val scroll = children.firstOrNull { it is ScrollView } as? ScrollView ?: return h
+    val content = scroll.getChildAt(0) ?: return h
+    val gap = (scroll.top - bandBottom).coerceAtLeast(0)
+    return (scroll.top + content.height - scroll.scrollY + gap).coerceIn(bandBottom, h)
+  }
+
   private fun captureToPng(nonce: Int) {
     val w = width
     val h = height
@@ -68,35 +93,62 @@ class SnDictPinCaptureView(context: ThemedReactContext) : ReactViewGroup(context
       fail(nonce, "capture view has zero size (w=$w h=$h)")
       return
     }
+    // The band JS reserves under its floating tabs/search row is blank in this
+    // subtree, so leave it out: draw what is above it, then what is below it
+    // moved up. No band is a plain full-height draw.
+    val band = ReactFindViewUtil.findView(this, SKIP_BAND_ID)
+    val bandTop = (band?.top ?: 0).coerceIn(0, h)
+    val bandBottom = (band?.bottom ?: 0).coerceIn(bandTop, h)
+    val end = contentEnd(bandBottom, h)
+    val outH = end - (bandBottom - bandTop)
+    if (outH <= 0) {
+      fail(nonce, "nothing to capture outside the reserved band (h=$h)")
+      return
+    }
     try {
-      val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+      val bitmap = Bitmap.createBitmap(w, outH, Bitmap.Config.ARGB_8888)
       val canvas = Canvas(bitmap)
       // Fill white first: the overlay may be transparent, and a note picture
       // element wants an opaque white background on e-ink, not black.
       canvas.drawColor(Color.WHITE)
-      draw(canvas)
+      drawSlice(canvas, 0, bandTop, 0)
+      drawSlice(canvas, bandBottom, end, bandTop)
       // The host sandbox blocks /sdcard; filesDir is whitelisted and is where
       // insertElements reads picturePath.
-      val file = File(themedContext.filesDir, "sndict-pin-$nonce.png")
-      FileOutputStream(file).use { out ->
+      // Timestamped: the nonce restarts with the JS bundle, and reusing a name
+      // would overwrite an earlier pin's file.
+      val file =
+        File(themedContext.filesDir, "sndict-pin-${System.currentTimeMillis()}.png")
+      // compress reports a failed write by returning false, not by throwing.
+      val written = FileOutputStream(file).use { out ->
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
       }
       bitmap.recycle()
+      if (!written) {
+        file.delete()
+        fail(nonce, "could not write the PNG")
+        return
+      }
       val payload: WritableMap = Arguments.createMap()
       payload.putBoolean("success", true)
       payload.putInt("nonce", nonce)
       payload.putString("path", file.absolutePath)
       payload.putInt("width", w)
-      payload.putInt("height", h)
+      payload.putInt("height", outH)
       emit(payload)
     } catch (e: Throwable) {
       // Never throw across the bridge; report a typed failure instead.
       fail(nonce, e.message ?: e.toString())
     }
   }
+
+  private companion object {
+    // nativeID of the reserved band, a direct child (DefinitionPopup.tsx).
+    const val SKIP_BAND_ID = "sndict-pin-skip"
+  }
 }
 
-// DEVICE-VERIFIED-PENDING (#57). Exposes SnDictPinCaptureView to JS as
+// #57. Exposes SnDictPinCaptureView to JS as
 // "SnDictPinCapture" with the `captureNonce` prop and the `onCaptured` direct
 // event (registrationName "onCaptured").
 class SnDictPinCaptureViewManager : ViewGroupManager<SnDictPinCaptureView>() {

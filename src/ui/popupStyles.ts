@@ -235,14 +235,6 @@ export const popupStyles = StyleSheet.create({
     fontSize: 16,
     color: '#000000',
   },
-  // Top-of-card row with the headword on the left and the font-size
-  // stepper on the right. Chrome, not body text — stepper sizes are
-  // NOT scaled by the user's selection.
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
   headerWordWrap: {
     // Lets the headword shrink before the stepper does when long
     // words (e.g. de "Wörterbuch") would otherwise push it off-screen.
@@ -250,18 +242,37 @@ export const popupStyles = StyleSheet.create({
     marginRight: 12,
   },
   // Right-aligned header control cluster: the font-size stepper, then the
-  // settings gear pinned to the top-right corner. space-between in headerRow
-  // pushes this whole group to the right edge.
+  // settings gear. Chrome, not body text: its sizes are NOT scaled by the
+  // user's selection. headerControlsAbsolute puts it in the corner.
   headerControls: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  // #57 everything above the footer: the capture region plus the chrome that
+  // floats over it. Absolute children are placed from their parent's border,
+  // ignoring its padding, so they need this unpadded parent inside the card's
+  // padding to line up with the headword and body.
+  // flexShrink/minHeight: see captureRegion.
+  cardContent: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
   },
   // #57 the capture region wrapper (the native SnDictPinCapture view, or a
   // plain View off-device). flexGrow:1 so it claims the card's height between
   // the top and the footer, exactly as the body ScrollView did before the
   // restructure; the body inside keeps its own flexGrow:1 and fills the rest.
   captureRegion: {
+    // The capture wrapper sits between the height-bounded card (maxHeight 520)
+    // and the body ScrollView. In React Native flexShrink defaults to 0 (NOT 1
+    // like the web), so flexGrow alone makes this wrapper grow to its content's
+    // natural height and overflow the card, leaving the ScrollView unbounded
+    // (it stops scrolling) and pushing the footer outside. flexShrink:1 +
+    // minHeight:0 let it shrink to the card's bounds and hand the ScrollView a
+    // bounded height, exactly as the body had when it was a direct card child.
     flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
   },
   // #57 the header control cluster is lifted OUT of the capture region (so
   // the captured PNG excludes it) and pinned to the card's top-right corner.

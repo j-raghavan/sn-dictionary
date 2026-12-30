@@ -247,6 +247,40 @@ export const subscribe = (listener: Listener): (() => void) => {
   };
 };
 
+// Follows one opening of the popup, from the call until it next closes, so a
+// slow lookup can stop once the user has closed the popup it was for.
+export type PopupWatch = {
+  isClosed(): boolean;
+  // The work's outcome, or null as soon as the popup closes.
+  whileOpen<T>(work: Promise<T>): Promise<T | null>;
+  stop(): void;
+};
+
+export const watchPopup = (): PopupWatch => {
+  let closed = !currentState.visible;
+  let signalClosed: (value: null) => void;
+  const closing = new Promise<null>(resolve => {
+    signalClosed = resolve;
+    if (closed) {
+      resolve(null);
+    }
+  });
+  const stop = subscribe(state => {
+    if (!state.visible) {
+      closed = true;
+      signalClosed(null);
+    }
+  });
+  return {
+    isClosed: () => closed,
+    whileOpen: async work => {
+      const outcome = await Promise.race([work, closing]);
+      return closed ? null : outcome;
+    },
+    stop,
+  };
+};
+
 export const __testing__ = {
   reset: () => {
     listeners.clear();

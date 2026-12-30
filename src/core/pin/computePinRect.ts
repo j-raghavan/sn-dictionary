@@ -1,7 +1,7 @@
 // #57 Pin-to-page (F4): pick the page-pixel rectangle where a captured
 // lookup-slice PNG is dropped onto the current note page.
 //
-// Pure and host-tested: no SDK, no device. The engine (index.js) reads the
+// Pure and host-tested: no SDK, no device. The engine (pinToPageEngine) reads the
 // real page size, the captured PNG size, and the bounds of existing page
 // elements, then calls this to decide the rect it hands to
 // `createElement(TYPE_PICTURE)`. Keeping the geometry pure is what lets the
@@ -31,7 +31,7 @@ const rectAt = (left: number, top: number, width: number, height: number): Rect 
 });
 
 /** Overlap area of two rects (0 when they do not intersect). */
-const overlapArea = (a: Rect, b: Rect): number => {
+export const overlapArea = (a: Rect, b: Rect): number => {
   const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
   const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
   return w * h;
@@ -47,7 +47,8 @@ const overlapArea = (a: Rect, b: Rect): number => {
  *   margin, then the top. The first candidate that does not intersect any
  *   existing element wins; if the page is full, the least-overlapping
  *   (clamped) candidate is returned so the pinned image still lands on-page
- *   and can be dragged.
+ *   and can be dragged. The live probe reports ONE box around everything on
+ *   the page, so a page with writing at both top and bottom counts as full.
  */
 export const computePinRect = (
   page: Size,
