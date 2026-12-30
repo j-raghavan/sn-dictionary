@@ -14,6 +14,7 @@ A Supernote plugin that adds offline English-word lookup to handwritten notes an
 - **Search without selecting.** Open the toolbar's **Plugins** menu in a note or document and tap **Dictionary**: the same popup opens with an empty field. Type the word, or write it with the Supernote's handwriting keyboard.
 - **Two entry gestures, one popup.** Lasso handwritten or already-recognised text on a note page → tap **Lookup** in the lasso toolbar; or select text in the PDF reader → tap **Lookup** in the selection toolbar. Both flows feed the same on-device dictionary and render in the same structured popup.
 - **Real WordNet content + thesaurus.** 149,535 Princeton WordNet 2.x definitions (BSD-style license) plus an English synonym/antonym thesaurus from Open English WordNet 2023 (CC BY 4.0) and the Moby Thesaurus (public domain), built into a single prebuilt SQLite `base.db` that ships inside the `.snplg` and is opened on-device by the native SQLite engine. No network at runtime; lookup is one indexed `SELECT` (no per-reload parse).
+- **Pin to page.** The popup and the note can't share the pen, so I added a button that leaves the result behind instead. Scroll to the part you want and tap **Pin to page**: the headword and the visible part of the definition land on the note as an image, already selected, and the popup closes so you can write next to it.
 - **OCR-aware.** When you lasso handwriting, the plugin runs the firmware's stroke recogniser (`recognizeElements`) before the lookup, so the popup shows what was *recognised* alongside the matching definition. Saved-and-reloaded handwriting (`trailLink`) and recognised titles (`title`) are covered by the same path — not just freshly-drawn strokes.
 - **Structured popup.** Each WordNet sense renders as its own block: a part-of-speech badge (*noun* / *verb* / *adjective* / *adverb*), a numbered sense, the definition, italicised example sentences in curly quotes, and a `Synonyms:` line. Senses are visually separated so multi-sense entries (e.g. "AI" — Army Intelligence vs. artificial intelligence vs. three-toed sloth vs. artificial insemination) are scannable at a glance.
 - **Bilingual UI chrome.** The plugin name on the plugin manager card, the **Lookup** toolbar label, and every popup label (`Synonyms:`, `OCR:`, `No definition found for…`, `Close`) localise into Simplified Chinese, Traditional Chinese, Japanese, Thai, Dutch, and German based on the device's system locale. The dictionary content stays English; the surrounding chrome doesn't.
@@ -46,7 +47,7 @@ The plugin owns **the OCR-to-lookup pipeline and the rendering**. On lasso tap o
 5. **Popup** — a WordNet-format entry is parsed into `{senses: [{pos, index, definition, examples, synonyms}]}` by `wordnetFormatter.ts` and rendered as discrete sense blocks; a Definition/Thesaurus toggle shows synonyms/antonyms (lazy `lookupThesaurus`).
 6. **Close** — the popup's Close button calls `PluginManager.closePluginView()` directly (fire-and-forget, sn-mindmap's pattern). The handler does *not* close the view on the success path — closing while the popup is still on-screen leaves the host's input channel in a bad state and the device hangs on subsequent pen taps.
 
-By design, **the plugin is pure read** — it never modifies the page, never deletes strokes, never inserts text. Lookup is a side-effect-free overlay.
+By design, **looking a word up never touches the page**: no strokes are changed or deleted. The one thing that adds to it is **Pin to page**, which inserts a single image when you tap it and leaves everything already there alone.
 
 ## Usage
 
@@ -55,7 +56,9 @@ By design, **the plugin is pure read** — it never modifies the page, never del
 1. Open a note on your Supernote.
 2. Lasso a handwritten or already-recognised word.
 3. Tap **Lookup** in the lasso toolbar.
-4. Read the definition in the popup. Tap **Close** when done.
+4. Read the definition in the popup. Tap **Close** when done, or **Pin to page** to keep the part you're looking at on the note.
+
+The pinned image goes below what's already on the page. It arrives selected, so you can drag it, resize it or delete it straight away. If there's no room left it can land on top of your writing. In that case I leave it unselected, so you can't move or delete your own strokes along with it by accident.
 
 ### DOC mode (PDFs)
 
