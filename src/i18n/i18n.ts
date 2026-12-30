@@ -47,6 +47,8 @@ export type StringId =
   | 'popup.copyFailed'
   | 'popup.maximize'
   | 'popup.restore'
+  | 'popup.pinToPage'
+  | 'popup.pinFailed'
   | 'settings.open'
   | 'settings.title'
   | 'settings.back'
@@ -113,6 +115,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': "Couldn't copy",
     'popup.maximize': 'Maximize window',
     'popup.restore': 'Restore window',
+    'popup.pinToPage': 'Pin to page',
+    'popup.pinFailed': "Couldn't pin",
     'settings.open': 'Settings',
     'settings.title': 'Settings',
     'settings.back': 'Back',
@@ -182,6 +186,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': '复制失败',
     'popup.maximize': '最大化窗口',
     'popup.restore': '还原窗口',
+    'popup.pinToPage': '固定到页面',
+    'popup.pinFailed': '固定失败',
     'settings.open': '设置',
     'settings.title': '设置',
     'settings.back': '返回',
@@ -246,6 +252,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': '複製失敗',
     'popup.maximize': '最大化視窗',
     'popup.restore': '還原視窗',
+    'popup.pinToPage': '釘選到頁面',
+    'popup.pinFailed': '釘選失敗',
     'settings.open': '設定',
     'settings.title': '設定',
     'settings.back': '返回',
@@ -310,6 +318,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': 'コピーできませんでした',
     'popup.maximize': 'ウィンドウを最大化',
     'popup.restore': 'ウィンドウを元のサイズに戻す',
+    'popup.pinToPage': 'ページに貼り付け',
+    'popup.pinFailed': '貼り付けできませんでした',
     'settings.open': '設定',
     'settings.title': '設定',
     'settings.back': '戻る',
@@ -377,6 +387,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': 'คัดลอกไม่ได้',
     'popup.maximize': 'ขยายหน้าต่าง',
     'popup.restore': 'คืนขนาดหน้าต่าง',
+    'popup.pinToPage': 'ปักหมุดลงหน้า',
+    'popup.pinFailed': 'ปักหมุดไม่ได้',
     'settings.open': 'การตั้งค่า',
     'settings.title': 'การตั้งค่า',
     'settings.back': 'ย้อนกลับ',
@@ -444,6 +456,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': 'Kopiëren mislukt',
     'popup.maximize': 'Venster maximaliseren',
     'popup.restore': 'Venster herstellen',
+    'popup.pinToPage': 'Vastzetten op pagina',
+    'popup.pinFailed': 'Vastzetten mislukt',
     'settings.open': 'Instellingen',
     'settings.title': 'Instellingen',
     'settings.back': 'Terug',
@@ -514,6 +528,8 @@ const STRINGS: Record<string, Partial<Record<StringId, string>>> = {
     'popup.copyFailed': 'Kopieren fehlgeschlagen',
     'popup.maximize': 'Fenster maximieren',
     'popup.restore': 'Fenster wiederherstellen',
+    'popup.pinToPage': 'An Seite heften',
+    'popup.pinFailed': 'Heften fehlgeschlagen',
     'settings.open': 'Einstellungen',
     'settings.title': 'Einstellungen',
     'settings.back': 'Zurück',

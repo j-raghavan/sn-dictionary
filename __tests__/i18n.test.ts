@@ -76,6 +76,8 @@ describe('t (popup string lookup)', () => {
       'popup.copyFailed',
       'popup.maximize',
       'popup.restore',
+      'popup.pinToPage',
+      'popup.pinFailed',
     ] as const;
     const localeRows = Object.keys(STRINGS);
     expect(localeRows.length).toBeGreaterThan(0);
@@ -123,6 +125,8 @@ describe('t (popup string lookup)', () => {
       'popup.copyFailed',
       'popup.maximize',
       'popup.restore',
+      'popup.pinToPage',
+      'popup.pinFailed',
     ].sort();
     expect(enPopupKeys).toEqual(guarded);
   });
