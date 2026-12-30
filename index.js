@@ -21,6 +21,7 @@ import {
   PluginDocAPI,
   PluginFileAPI,
   PluginManager,
+  PluginNoteAPI,
 } from 'sn-plugin-lib';
 import {
   registerNoteLassoButton,
@@ -37,6 +38,7 @@ import {
 import {onNoteLassoDefine} from './src/handlers/onNoteLassoDefine';
 import {onDocSelectDefine} from './src/handlers/onDocSelectDefine';
 import {bootstrap} from './src/core/dict/sqlite/bootstrap';
+import {createPinToPageEngine} from './src/core/pin/pinToPageEngine';
 import {createRnProvisionPorts} from './src/core/dict/sqlite/provisionRnPorts';
 import {createRnImportPorts} from './src/core/dict/sqlite/importRnPorts';
 import {createRnCsvImportPorts} from './src/core/dict/sqlite/importCsvRnPorts';
@@ -224,6 +226,68 @@ const openHistoryDb = async () => {
   return openRnSqliteDb({name: 'vocab.db', location: HISTORY_LOCATION})();
 };
 let historyQueue = Promise.resolve();
+
+// #57 Pin-to-page. DEVICE-UNVERIFIED thin real-SDK binding for the host-tested
+// engine. The engine owns the ORDER and policy; this only translates each step
+// into the SDK call the device spike verified (createElement/insertElements on
+// PluginCommAPI/PluginFileAPI, saveCurrentNote on PluginNoteAPI). getPageSize
+// returns page PIXELS under 0.2.x; it and the page/path getters are normalised
+// to the engine's plain shapes, tolerating either a bare value or an
+// {data}-wrapped APIResponse. The bounds probe is the lasso-extent sequence
+// (getElements is EMR-scaled and unreliable): lasso the whole page, read the
+// extent, then clear the lasso box; any failure or empty extent -> [] so the
+// pin still lands with a default margin.
+const unwrapValue = v => (v && typeof v === 'object' && 'data' in v ? v.data : v);
+const probeExtent = async pageSize => {
+  try {
+    await PluginCommAPI.lassoElements({
+      left: 0,
+      top: 0,
+      right: pageSize.width,
+      bottom: pageSize.height,
+    });
+    const rect = unwrapValue(await PluginCommAPI.getLassoRect());
+    // Clear the probe's selection box so it doesn't linger on the page.
+    await PluginCommAPI.setLassoBoxState(2);
+    if (
+      rect &&
+      typeof rect.left === 'number' &&
+      typeof rect.top === 'number' &&
+      typeof rect.right === 'number' &&
+      typeof rect.bottom === 'number' &&
+      rect.right > rect.left &&
+      rect.bottom > rect.top
+    ) {
+      return [
+        {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+        },
+      ];
+    }
+    return [];
+  } catch (e) {
+    logger.log(`[pin] bounds probe failed, using default margin: ${e.message}`);
+    return [];
+  }
+};
+const pinToPage = createPinToPageEngine({
+  getCurrentFilePath: async () => unwrapValue(await PluginCommAPI.getCurrentFilePath()),
+  getCurrentPageNum: async () => unwrapValue(await PluginCommAPI.getCurrentPageNum()),
+  getPageSize: async (notePath, page) => {
+    const s = unwrapValue(await PluginFileAPI.getPageSize(notePath, page));
+    return {width: s.width, height: s.height};
+  },
+  probeExtent,
+  createElement: type => PluginCommAPI.createElement(type),
+  saveCurrentNote: () => PluginNoteAPI.saveCurrentNote(),
+  insertElements: (notePath, page, els) =>
+    PluginFileAPI.insertElements(notePath, page, els),
+  reloadFile: () => PluginCommAPI.reloadFile(),
+  lassoElements: rect => PluginCommAPI.lassoElements(rect),
+});
 
 // Captured by the handlers; set when bootstrap resolves — which is NOW
 // fast: bootstrap returns as soon as base + user + already-imported are
@@ -688,6 +752,11 @@ bootstrap(bootstrapPorts, logger)
           },
           logger,
         ),
+      // #57 Pin-to-page: the component captures its visible slice to a PNG and
+      // hands {pngPath, width, height} here; the host-tested engine (built
+      // above with the real SDK) drops it onto the page additively and
+      // pre-selects it. DEVICE-UNVERIFIED (the SDK calls run only on-device).
+      pinToPage,
       // No `notify` port: export/restore outcomes surface as the inline banner
       // ExportSection renders. The native showRattaDialog is a TWO-button
       // confirm, so using it for a one-action acknowledgement showed two
