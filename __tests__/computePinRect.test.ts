@@ -9,7 +9,7 @@ const intersects = (a: Rect, b: Rect): boolean =>
 const insidePage = (r: Rect, page: Size): boolean =>
   r.left >= 0 && r.top >= 0 && r.right <= page.width && r.bottom <= page.height;
 
-describe('computePinRect — sizing (F4-FR1)', () => {
+describe('computePinRect - sizing (F4-FR1)', () => {
   it('uses 55% of page width by default, aspect-correct, centered, below the top margin', () => {
     const r = computePinRect(PAGE, {width: 800, height: 600}, []);
     // width 550, height round(550 * 600/800) = 413; centered left 225; top margin 40.
@@ -49,7 +49,7 @@ describe('computePinRect — sizing (F4-FR1)', () => {
   });
 });
 
-describe('computePinRect — clamping to page bounds (F4-FR3)', () => {
+describe('computePinRect - clamping to page bounds (F4-FR3)', () => {
   it('clamps width to the page when the fraction exceeds 1', () => {
     const r = computePinRect(PAGE, {width: 800, height: 600}, [], 2);
     // width clamped 1000, height round(1000 * 0.75) = 750; left 0; top 40.
@@ -63,7 +63,7 @@ describe('computePinRect — clamping to page bounds (F4-FR3)', () => {
   });
 });
 
-describe('computePinRect — degenerate page (F4-FR3 hardening)', () => {
+describe('computePinRect - degenerate page (F4-FR3 hardening)', () => {
   it('returns an empty origin rect for a zero-width page', () => {
     expect(computePinRect({width: 0, height: 0}, {width: 800, height: 600}, [])).toEqual({
       left: 0,
@@ -88,7 +88,7 @@ describe('computePinRect — degenerate page (F4-FR3 hardening)', () => {
   });
 });
 
-describe('computePinRect — placement (F4-FR2)', () => {
+describe('computePinRect - placement (F4-FR2)', () => {
   it('places into empty space, centered below the top margin (AC1)', () => {
     const r = computePinRect(PAGE, {width: 800, height: 600}, []);
     expect(r).toEqual({left: 225, top: 40, right: 775, bottom: 453});
