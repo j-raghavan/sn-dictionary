@@ -1089,6 +1089,191 @@ describe('DefinitionPopup - #57 capture region', () => {
   });
 });
 
+// --- #57 Pin to page button + runPin/onCaptured --------------------
+
+describe('DefinitionPopup - #57 Pin to page', () => {
+  // PopupActions carrying the pin port (plus the always-present members).
+  const pinActions = (
+    pinToPage: PopupActions['pinToPage'],
+  ): PopupActions => ({
+    lookupThesaurus: async () => ({
+      lang: 'en',
+      omw: {synonyms: [], antonyms: []},
+    }),
+    addUserEntry: async () => undefined,
+    relookup: async () => undefined,
+    listDictPrefs: async () => [],
+    setDictPrefs: async () => undefined,
+    getKeepSources: async () => true,
+    setKeepSources: async () => undefined,
+    pinToPage,
+  });
+
+  // Actions with NO pin port (the always-present members only).
+  const noPinActions = (): PopupActions => {
+    const a = pinActions(async () => undefined);
+    delete a.pinToPage;
+    return a;
+  };
+
+  // The host capture view (the mock renders a 'PinCaptureView' host element
+  // carrying the live captureNonce + onCaptured).
+  const captureHost = (tree: ReactTestRenderer) =>
+    tree.root.findAll(n => n.type === 'PinCaptureView')[0];
+
+  const pinBtn = (tree: ReactTestRenderer) => findByLabel(tree, 'Pin to page');
+
+  test('the Pin button renders with a result AND a wired pin port', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(1);
+  });
+
+  test('the Pin button is absent when no pin port is wired', () => {
+    setPopupActions(noPinActions());
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('the Pin button is absent when no actions are registered at all', () => {
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('the Pin button is absent in the not-found state (no hits)', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(notFound('xyzzy')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('onCaptured success pins the slice then closes the popup', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    const nonce = captureHost(tree).props.captureNonce;
+    expect(nonce).toBe(1);
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce,
+          path: '/data/slice.png',
+          width: 120,
+          height: 340,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).toHaveBeenCalledWith({
+      pngPath: '/data/slice.png',
+      width: 120,
+      height: 340,
+    });
+    // Resolving closes the popup (hands the pen back).
+    expect(closePluginView).toHaveBeenCalledTimes(1);
+    expect(collectText(tree)).toBe('');
+  });
+
+  test('a failed capture stays open and shows the pin-failed label', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: false,
+          nonce: captureHost(tree).props.captureNonce,
+          error: 'no window',
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).not.toHaveBeenCalled();
+    expect(collectText(tree)).toContain("Couldn't pin");
+    // Still open, retryable.
+    expect(pinBtn(tree)).toHaveLength(1);
+    expect(closePluginView).not.toHaveBeenCalled();
+  });
+
+  test('a pinToPage rejection stays open and shows the pin-failed label', async () => {
+    const pin = jest.fn(async () => {
+      throw new Error('insertElements failed');
+    });
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce: captureHost(tree).props.captureNonce,
+          path: '/data/slice.png',
+          width: 10,
+          height: 20,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).toHaveBeenCalledTimes(1);
+    expect(collectText(tree)).toContain("Couldn't pin");
+    expect(closePluginView).not.toHaveBeenCalled();
+  });
+
+  test('a second tap while a capture is in flight is a no-op (double-tap guard)', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    const firstNonce = captureHost(tree).props.captureNonce;
+    expect(firstNonce).toBe(1);
+    // A second tap before onCaptured fires must NOT bump the nonce again.
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBe(firstNonce);
+  });
+
+  test('a stale-nonce capture event is ignored', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      // A superseded nonce (not the current request) must be dropped.
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce: 999,
+          path: '/data/stale.png',
+          width: 1,
+          height: 1,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).not.toHaveBeenCalled();
+    expect(closePluginView).not.toHaveBeenCalled();
+    expect(collectText(tree)).not.toContain("Couldn't pin");
+  });
+
+  test('runPin is a no-op when the pin port is absent (button hidden, no capture)', () => {
+    setPopupActions(noPinActions());
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    // No button, and the capture nonce stays at 0 (no request was made).
+    expect(pinBtn(tree)).toHaveLength(0);
+    expect(captureHost(tree).props.captureNonce).toBe(0);
+  });
+});
+
 // --- Definition/Thesaurus toggle (TF4-FR4) -------------------------
 
 const flush = async (): Promise<void> => {

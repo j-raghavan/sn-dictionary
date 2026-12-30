@@ -21,7 +21,7 @@ import {
   type PopupState,
 } from './popupController';
 import {getPenToolObserver} from '../native/penToolObserver';
-import {getPinCaptureView} from '../native/pinCaptureView';
+import {getPinCaptureView, type PinCapturedEvent} from '../native/pinCaptureView';
 import SettingsPanel from './SettingsPanel';
 import {SourceSection} from './SourceSection';
 import {popupStyles as styles, scaled} from './popupStyles';
@@ -146,6 +146,14 @@ export default function DefinitionPopup(): React.JSX.Element {
   // reserves exactly that). Both default 0 and settle on the first layout.
   const [headerBandH, setHeaderBandH] = useState(0);
   const [chromeBandH, setChromeBandH] = useState(0);
+  // #57 Pin-to-page. `pinNonce` is bumped to trigger a native capture; the
+  // capture view echoes it back in onCaptured so a stale (superseded) event is
+  // ignored. `pinning` guards against a double-tap while a capture is in
+  // flight. `pinStatus` is a DEDICATED status (not the shared copyStatus): on
+  // failure it shows an inline footer label and the popup stays open to retry.
+  const [pinNonce, setPinNonce] = useState(0);
+  const [pinning, setPinning] = useState(false);
+  const [pinStatus, setPinStatus] = useState<'idle' | 'fail'>('idle');
 
   useEffect(() => subscribe(setState), []);
 
@@ -209,6 +217,8 @@ export default function DefinitionPopup(): React.JSX.Element {
     setTab(resumedTab ?? 'definition');
     setThesaurus(null);
     setCopyStatus('idle');
+    // #57 a new headword clears any lingering pin-failure label too.
+    setPinStatus('idle');
     fetchedHeadwordRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [headword]);
@@ -281,6 +291,53 @@ export default function DefinitionPopup(): React.JSX.Element {
       /* ignore — overlay is going away regardless */
     });
   }, []);
+
+  // #57 request a capture of the visible slice. A double-tap while a capture
+  // is still in flight is a no-op (the native draw + insert take time on
+  // e-ink); a missing pinToPage port is a disabled affordance (never a crash,
+  // same guard style as runCopy). Bumping pinNonce drives the native view,
+  // which replies via onCaptured.
+  const runPin = useCallback(() => {
+    if (pinning) {
+      return;
+    }
+    if (getPopupActions()?.pinToPage === undefined) {
+      return;
+    }
+    setPinStatus('idle');
+    setPinning(true);
+    setPinNonce(n => n + 1);
+  }, [pinning]);
+
+  // #57 the native capture reply. Ignore a stale event (its nonce no longer
+  // matches the latest request). On a failed capture OR a missing port, show
+  // the inline failure label and STAY open to retry. On success, hand the PNG
+  // to the engine's pinToPage; when it resolves the slice is on the page, so
+  // close the popup (handing the pen back); a rejection surfaces inline.
+  const onCaptured = useCallback(
+    (e: PinCapturedEvent) => {
+      const ev = e.nativeEvent;
+      if (ev.nonce !== pinNonce) {
+        return;
+      }
+      const pin = getPopupActions()?.pinToPage;
+      if (!ev.success || pin === undefined) {
+        setPinning(false);
+        setPinStatus('fail');
+        return;
+      }
+      pin({pngPath: ev.path, width: ev.width, height: ev.height})
+        .then(() => {
+          setPinning(false);
+          handleClose();
+        })
+        .catch(() => {
+          setPinning(false);
+          setPinStatus('fail');
+        });
+    },
+    [pinNonce, handleClose],
+  );
 
   // #32 — the pen-only tap-outside-to-close layer. It sits UNDER the card
   // (rendered as the backdrop's first child) so the card occludes it for
@@ -617,6 +674,10 @@ export default function DefinitionPopup(): React.JSX.Element {
   // greying from the behaviour.
   const canShrink = stepDown(fontSize) !== fontSize;
   const canGrow = stepUp(fontSize) !== fontSize;
+  // #57 the Pin button shows only when there's a result to capture AND the
+  // engine wired the pinToPage port (hide-don't-grey, like Copy). Off-device
+  // / not-yet-wired -> no button.
+  const canPin = hits.length > 0 && getPopupActions()?.pinToPage !== undefined;
 
   // #57 the native self-capturing view, or null off-device / in host tests.
   const PinCaptureView = getPinCaptureView();
@@ -780,7 +841,8 @@ export default function DefinitionPopup(): React.JSX.Element {
           <PinCaptureView
             nativeID="sndict-pin-capture"
             style={styles.captureRegion}
-            captureNonce={0}>
+            captureNonce={pinNonce}
+            onCaptured={onCaptured}>
             {captureInner}
           </PinCaptureView>
         ) : (
@@ -969,11 +1031,30 @@ export default function DefinitionPopup(): React.JSX.Element {
                 <Text style={styles.copyLabel}>{t('popup.copy')}</Text>
               </Pressable>
             ) : null}
+            {/* #57 Pin the visible slice onto the page, between Copy and
+                Close. Hidden when there's no result or no engine wired. */}
+            {canPin ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('popup.pinToPage')}
+                onPress={runPin}
+                style={styles.copyButton}>
+                <Text style={styles.copyLabel}>{t('popup.pinToPage')}</Text>
+              </Pressable>
+            ) : null}
             {copyStatus !== 'idle' ? (
               <Text style={styles.copyStatus} numberOfLines={1}>
                 {copyStatus === 'ok'
                   ? t('popup.copied')
                   : t('popup.copyFailed')}
+              </Text>
+            ) : null}
+            {/* #57 the pin-failure label, OUTSIDE the capture wrapper (same
+                inline pattern as copyStatus). Success closes the popup, so only
+                the failure state ever renders here. */}
+            {pinStatus === 'fail' ? (
+              <Text style={styles.copyStatus} numberOfLines={1}>
+                {t('popup.pinFailed')}
               </Text>
             ) : null}
           </View>
