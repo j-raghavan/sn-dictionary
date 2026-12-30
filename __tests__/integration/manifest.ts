@@ -59,7 +59,7 @@ export const MANIFEST: DictManifest[] = [
     name: 'wikdict-de-fr',
     url: 'https://download.wikdict.com/dictionaries/stardict/wikdict-de-fr.zip',
     sha256:
-      'c621d90c1b3e14e0d11177b0d6d489fb1cc05f7ef68ec5075ed452deb42a36eb',
+      'f4c33d089ca74c999123b1e3b8506d3291ae4a57d2a5e826b414e9190b3768bd',
     description: 'WikDict German→French (Wiktionary-derived, CC-BY-SA)',
     entries: [
       {
@@ -147,7 +147,7 @@ export const MANIFEST: DictManifest[] = [
     name: 'wikdict-fr-de',
     url: 'https://download.wikdict.com/dictionaries/stardict/wikdict-fr-de.zip',
     sha256:
-      'e8b6bed82700a95d4a412c19843a387d718514206b1acac9d58492aac28a698c',
+      '3bd65ba45a89d6e088f23a6dbbb490cce4d7e62fbdf3d65096138437acd93996',
     description: 'WikDict French→German (Wiktionary-derived, CC-BY-SA)',
     entries: [
       {
@@ -176,7 +176,7 @@ export const MANIFEST: DictManifest[] = [
     name: 'wikdict-de-en',
     url: 'https://download.wikdict.com/dictionaries/stardict/wikdict-de-en.zip',
     sha256:
-      '4689a737f027720efa589be6590f9eb3b09c13e87ab665c8cf64aebb6097548b',
+      'd62ac2f5aae4e06cca68b9f832efc45ae9ab3e1fc26565b33e543435a130ed66',
     description: 'WikDict German→English (Wiktionary-derived, CC-BY-SA)',
     entries: [
       {
