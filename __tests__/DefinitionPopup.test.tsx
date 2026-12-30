@@ -77,6 +77,9 @@ import {htmlToPlainText} from '../src/ui/htmlToPlainText';
 // objects the rendered tree carries — reference-comparable.
 import {popupStyles, scaleText} from '../src/ui/popupStyles';
 import {FONT_SIZES} from '../src/ui/DefinitionPopup';
+// Real build version — imported so a broken/renamed export fails the
+// version-footer tests rather than a stale hardcoded literal passing.
+import {APP_VERSION} from '../src/version';
 
 const closePluginView = PluginManager.closePluginView as jest.Mock;
 const copyMock = copyToClipboard as jest.Mock;
@@ -1755,6 +1758,50 @@ describe('DefinitionPopup — settings panel', () => {
     await act(async () => pressLabel(tree, 'Back'));
     expect(currentKind()).toBe('result');
     expect(findByLabel(tree, 'Edit recognized text')).toHaveLength(1);
+  });
+
+  // The build version shows in the Settings panel footer and ONLY there.
+  // Reads the live APP_VERSION import so a renamed/broken export or a
+  // dropped footer fails here, not a hardcoded "1.5.0" that drifts.
+  const versionNodes = (tree: ReactTestRenderer) =>
+    tree.root.findAllByProps({testID: 'sndict-version'});
+
+  const versionText = (tree: ReactTestRenderer): string => {
+    const node = versionNodes(tree)[0];
+    const children = node.props.children;
+    return Array.isArray(children) ? children.join('') : String(children);
+  };
+
+  test('the Settings panel shows the build version footer (v{APP_VERSION})', () => {
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pressLabel(tree, 'Settings'));
+    expect(currentKind()).toBe('settings');
+    // The muted footer carries the real build version, with its 'v' prefix.
+    // `v{APP_VERSION}` renders as two string children, so assert the joined
+    // value rather than a collectText substring.
+    expect(versionText(tree)).toBe(`v${APP_VERSION}`);
+    // The version number itself is visible in the rendered tree.
+    expect(collectText(tree)).toContain(APP_VERSION);
+  });
+
+  test('the version testID appears exactly once in the Settings panel', () => {
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pressLabel(tree, 'Settings'));
+    expect(versionNodes(tree)).toHaveLength(1);
+  });
+
+  test('the version footer does NOT leak into the normal lookup-result popup', () => {
+    // Guards against the footer rendering outside Settings: a plain found
+    // result (gear present, panel closed) must carry neither the testID nor
+    // the version string.
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(currentKind()).toBe('result');
+    expect(versionNodes(tree)).toHaveLength(0);
+    expect(collectText(tree)).not.toContain(`v${APP_VERSION}`);
+    expect(collectText(tree)).not.toContain(APP_VERSION);
   });
 });
 
