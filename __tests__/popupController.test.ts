@@ -9,6 +9,7 @@ import {
   shouldDismissOnBackdropTap,
   BACKDROP_TAP_RECENCY_MS,
   subscribe,
+  watchPopup,
   getCurrentState,
   setPopupActions,
   getPopupActions,
@@ -280,6 +281,33 @@ describe('popupController — actions registry', () => {
 
   test('getPopupActions is null before registration', () => {
     expect(getPopupActions()).toBeNull();
+  });
+
+  test('watchPopup passes work through while the popup is open', async () => {
+    showRecognizing();
+    const popup = watchPopup();
+    await expect(popup.whileOpen(Promise.resolve('done'))).resolves.toBe('done');
+    await expect(popup.whileOpen(Promise.reject(new Error('no')))).rejects.toThrow('no');
+    expect(popup.isClosed()).toBe(false);
+    popup.stop();
+  });
+
+  test('watchPopup resolves null on close, and stays closed for a later popup', async () => {
+    showRecognizing();
+    const popup = watchPopup();
+    const pending = popup.whileOpen(new Promise(() => undefined));
+    hideDefinition();
+    showRecognizing();
+    await expect(pending).resolves.toBeNull();
+    expect(popup.isClosed()).toBe(true);
+    popup.stop();
+  });
+
+  test('watchPopup on an already closed popup is closed from the start', async () => {
+    const popup = watchPopup();
+    expect(popup.isClosed()).toBe(true);
+    await expect(popup.whileOpen(Promise.resolve('late'))).resolves.toBeNull();
+    popup.stop();
   });
 
   test('setPopupActions registers, getPopupActions returns them', () => {

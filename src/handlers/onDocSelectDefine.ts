@@ -3,6 +3,7 @@ import type {DictLookup, LookupResult} from '../core/lookup';
 import type {APIResponse, Logger} from '../sdk/types';
 import {unwrap} from '../sdk/unwrap';
 import {safeClosePluginView, type ClosablePluginView} from '../sdk/closeView';
+import type {PopupWatch} from '../ui/popupController';
 
 // Narrow DI surface — same shape style as onNoteLassoDefine.
 
@@ -18,14 +19,25 @@ export type DocDefineDeps = {
   // resolve to undefined at runtime.
   view: ClosablePluginView;
   lookup: DictLookup;
+  // Opens the popup before the lookup, so the user has feedback and a Close
+  // button however long the lookup takes.
+  showRecognizing: () => void;
   showResult: (result: LookupResult) => void;
+  hidePopup: () => void;
+  // Tells the handler when the user closes that popup.
+  watchPopup: () => PopupWatch;
   // Lookup history (ADR-0011). Fire-and-forget: never awaited, so it
   // can't hold the reentrancy guard or delay the popup.
   recordLookup?: (word: string) => Promise<void>;
   logger: Logger;
 };
 
-export type DocDefineOutcome = 'ok' | 'busy' | 'no-selection' | 'failed';
+export type DocDefineOutcome =
+  | 'ok'
+  | 'busy'
+  | 'no-selection'
+  | 'dismissed'
+  | 'failed';
 
 export const onDocSelectDefine = async (
   deps: DocDefineDeps,
@@ -42,6 +54,7 @@ export const onDocSelectDefine = async (
   // let the popup's own Close button release it. See onNoteLassoDefine
   // for the full rationale.
   let popupShown = false;
+  let watch: PopupWatch | undefined;
 
   try {
     const selected = unwrap(
@@ -53,22 +66,34 @@ export const onDocSelectDefine = async (
       deps.logger.warn('[doc-define] no selection — nothing to define');
       return 'no-selection';
     }
-    // Streaming progress: open the popup immediately and re-render as
-    // each source resolves. popupShown flips only after the first
-    // emission so a synchronous throw inside lookup still closes the
-    // plugin view via the finally block.
-    const result = await deps.lookup.lookup(text, snapshot => {
-      popupShown = true;
-      deps.showResult(snapshot);
-    });
+    deps.showRecognizing();
     popupShown = true;
-    deps.showResult(result);
+    const popup = (watch = deps.watchPopup());
+    // Streaming progress: re-render as each source resolves, for as long
+    // as the user keeps this popup open.
+    const result = await popup.whileOpen(
+      deps.lookup.lookup(text, snapshot => {
+        if (!popup.isClosed()) {
+          deps.showResult(snapshot);
+        }
+      }),
+    );
+    if (result !== null) {
+      deps.showResult(result);
+    }
+    // Closed early is still a lookup, so it goes in the history too.
     deps.recordLookup?.(text);
-    return 'ok';
+    return result === null ? 'dismissed' : 'ok';
   } catch (e) {
     deps.logger.error(`[doc-define] pipeline crashed: ${(e as Error).message}`);
+    // Take the placeholder down; the finally block closes the overlay.
+    if (popupShown) {
+      deps.hidePopup();
+      popupShown = false;
+    }
     return 'failed';
   } finally {
+    watch?.stop();
     // Release the reentrancy flag synchronously before any await; same
     // rationale as the NOTE handler — see src/handlers/onNoteLassoDefine.ts.
     release();

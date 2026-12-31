@@ -21,6 +21,7 @@ import {
   PluginDocAPI,
   PluginFileAPI,
   PluginManager,
+  PluginNoteAPI,
 } from 'sn-plugin-lib';
 import {
   registerNoteLassoButton,
@@ -37,6 +38,9 @@ import {
 import {onNoteLassoDefine} from './src/handlers/onNoteLassoDefine';
 import {onDocSelectDefine} from './src/handlers/onDocSelectDefine';
 import {bootstrap} from './src/core/dict/sqlite/bootstrap';
+import {createDeferredLookup} from './src/core/deferredLookup';
+import {createPinToPageEngine} from './src/core/pin/pinToPageEngine';
+import {createSdkPinPort} from './src/sdk/pinPort';
 import {createRnProvisionPorts} from './src/core/dict/sqlite/provisionRnPorts';
 import {createRnImportPorts} from './src/core/dict/sqlite/importRnPorts';
 import {createRnCsvImportPorts} from './src/core/dict/sqlite/importCsvRnPorts';
@@ -75,6 +79,7 @@ import {
   showRecognizing,
   showRelookup,
   showSearch,
+  watchPopup,
 } from './src/ui/popupController';
 
 AppRegistry.registerComponent(appName, () => App);
@@ -225,13 +230,23 @@ const openHistoryDb = async () => {
 };
 let historyQueue = Promise.resolve();
 
-// Captured by the handlers; set when bootstrap resolves — which is NOW
-// fast: bootstrap returns as soon as base + user + already-imported are
-// ready (sideload imports run DETACHED and splice into handle.sources
-// live, rather than blocking the resolve). So runtime.lookup is set
-// quickly after enableButtons, instead of only after every import
-// finishes — closing the long null-lookup window.
-const runtime = {lookup: null};
+// #57 Pin-to-page: the tested engine over the tested SDK adapter.
+const pinToPage = createPinToPageEngine(
+  createSdkPinPort(
+    {comm: PluginCommAPI, file: PluginFileAPI, note: PluginNoteAPI},
+    logger,
+  ),
+  {logger},
+);
+
+// How long a lookup waits for the engine (engineReady, below) to start. Longer
+// than PERM_WAIT_MS, so an unanswered permission dialog still ends in a result;
+// only an unanswered keep/delete dialog, which has no bound, runs it out.
+const ENGINE_WAIT_MS = PERM_WAIT_MS + 30000;
+const engineLookup = createDeferredLookup(
+  () => engineReady.then(handle => handle.lookup),
+  ENGINE_WAIT_MS,
+);
 
 // --- buttons: register FIRST, then enable after registration ---------
 // The "Plugin button is not exists!" race was setButtonState firing
@@ -241,19 +256,23 @@ const noteHandlerDeps = {
   comm: PluginCommAPI,
   view: PluginManager,
   file: PluginFileAPI,
-  lookup: {lookup: (...args) => runtime.lookup.lookup(...args)},
+  lookup: engineLookup,
   showRecognizing,
   // Editable (editable === true): the popup shows the recognized word
   // with a pencil so the user can fix a mis-recognised word.
   showResult: (result, ocrLabel) => showDefinition(result, ocrLabel, true),
   hidePopup: hideDefinition,
+  watchPopup,
   logger,
 };
 
 const docHandlerDeps = {
   doc: PluginDocAPI,
   view: PluginManager,
-  lookup: {lookup: (...args) => runtime.lookup.lookup(...args)},
+  lookup: engineLookup,
+  showRecognizing,
+  hidePopup: hideDefinition,
+  watchPopup,
   // Editable too: the selected text is often an inflected form, and the
   // user needs to edit it down to the dictionary form (#42).
   showResult: result => showDefinition(result, undefined, true),
@@ -467,10 +486,9 @@ const bootstrapPorts = {
   enableButtons,
 };
 
-bootstrap(bootstrapPorts, logger)
+const engineReady = bootstrap(bootstrapPorts, logger);
+engineReady
   .then(handle => {
-    runtime.lookup = handle.lookup;
-
     // Register the popup actions (Designer ruling 1/2): the popup calls
     // these without importing the engine. Source->lang resolution + the
     // 'und' short-circuit live INSIDE lookupThesaurus (IV-1 preserved).
@@ -495,7 +513,15 @@ bootstrap(bootstrapPorts, logger)
         }
       },
       relookup: async text => {
-        showRelookup(await runtime.lookup.lookup(text));
+        const popup = watchPopup();
+        try {
+          const result = await popup.whileOpen(handle.lookup.lookup(text));
+          if (result !== null) {
+            showRelookup(result);
+          }
+        } finally {
+          popup.stop();
+        }
       },
       // F3 dictionary manager: the heavy logic (merge with the live
       // allSources + recompute the live `sources`) lives in the host-
@@ -688,6 +714,14 @@ bootstrap(bootstrapPorts, logger)
           },
           logger,
         ),
+      // #57 Pin-to-page: the component captures its visible slice to a PNG and
+      // hands {pngPath, width, height} here; the engine adds it to the page and
+      // pre-selects it. The popup only shows "Couldn't pin", so log the reason.
+      pinToPage: capture =>
+        pinToPage(capture).catch(e => {
+          logger.error(`[pin] ${e.message}`);
+          throw e;
+        }),
       // No `notify` port: export/restore outcomes surface as the inline banner
       // ExportSection renders. The native showRattaDialog is a TWO-button
       // confirm, so using it for a one-action acknowledgement showed two

@@ -44,6 +44,10 @@ module.exports = {
     // bound off-device; the dismiss policy (shouldDismissOnBackdropTap)
     // and the popup wiring are host-tested with it mocked.
     '/src/native/penToolObserver\\.ts$',
+    // Device-only pin-capture view shim (#57), requireNativeComponent
+    // isn't bound off-device; the popup wiring is host-tested with it
+    // mocked and the placement logic lives in the pure pinToPageEngine.
+    '/src/native/pinCaptureView\\.ts$',
   ],
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',

@@ -2,8 +2,14 @@ import {
   onDocSelectDefine,
   type DocDefineDeps,
 } from '../src/handlers/onDocSelectDefine';
-import {release, tryAcquire} from '../src/core/reentrancyGuard';
+import {isBusy, release, tryAcquire} from '../src/core/reentrancyGuard';
 import type {LookupResult} from '../src/core/lookup';
+import {
+  __testing__,
+  hideDefinition,
+  showRecognizing,
+  watchPopup,
+} from '../src/ui/popupController';
 
 const ok = <T>(result: T) => ({success: true, result});
 const fail = (message: string) => ({
@@ -29,7 +35,10 @@ const buildDeps = (
     lookup: {
       lookup: jest.fn(async () => lookupResult),
     },
+    showRecognizing: jest.fn(showRecognizing),
     showResult: jest.fn(),
+    hidePopup: jest.fn(hideDefinition),
+    watchPopup,
     logger: {log: jest.fn(), warn: jest.fn(), error: jest.fn()},
     ...overrides,
   };
@@ -37,6 +46,7 @@ const buildDeps = (
 
 beforeEach(() => {
   release();
+  __testing__.reset();
   jest.clearAllMocks();
 });
 
@@ -175,5 +185,67 @@ describe('onDocSelectDefine', () => {
     expect(outcome).toBe('failed');
     expect(deps.showResult).not.toHaveBeenCalled();
     expect(deps.view.closePluginView).toHaveBeenCalled();
+  });
+
+  test('opens the popup before the lookup, so a slow one has a Close button', async () => {
+    const order: string[] = [];
+    const deps = buildDeps({
+      showRecognizing: jest.fn(() => {
+        order.push('recognizing');
+        showRecognizing();
+      }),
+      lookup: {
+        lookup: jest.fn(async () => {
+          order.push('lookup');
+          return {queriedFor: 'hello', hits: [], loading: []};
+        }),
+      },
+    });
+    await onDocSelectDefine(deps);
+    expect(order).toEqual(['recognizing', 'lookup']);
+  });
+
+  test('a failed lookup takes the placeholder popup down', async () => {
+    const deps = buildDeps({
+      lookup: {
+        lookup: jest.fn(async (): Promise<LookupResult> => {
+          throw new Error('engine still starting');
+        }),
+      },
+    });
+    expect(await onDocSelectDefine(deps)).toBe('failed');
+    expect(deps.hidePopup).toHaveBeenCalledTimes(1);
+  });
+
+  test('closing the popup frees the next lookup and drops the late result', async () => {
+    let finish!: (r: LookupResult) => void;
+    let update: ((s: LookupResult) => void) | undefined;
+    const late: LookupResult = {queriedFor: 'hello', hits: [], loading: []};
+    const recordLookup = jest.fn(async () => {});
+    const deps = buildDeps({
+      recordLookup,
+      lookup: {
+        lookup: jest.fn((_t, onUpdate) => {
+          update = onUpdate;
+          return new Promise<LookupResult>(resolve => {
+            finish = resolve;
+          });
+        }),
+      },
+    });
+    const running = onDocSelectDefine(deps);
+    await new Promise(resolve => setImmediate(resolve));
+    hideDefinition();
+    expect(await running).toBe('dismissed');
+    expect(isBusy()).toBe(false);
+    // The popup closed the view itself; a second close could hit the next one.
+    expect(deps.view.closePluginView).not.toHaveBeenCalled();
+    update?.(late);
+    finish(late);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(deps.showResult).not.toHaveBeenCalled();
+    // Still a lookup, so it still belongs in the history (ADR-0011).
+    expect(recordLookup).toHaveBeenCalledTimes(1);
+    expect(recordLookup).toHaveBeenCalledWith('hello');
   });
 });

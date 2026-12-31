@@ -518,8 +518,8 @@ export const bootstrap = async (
 
   // 7. Dispatch pending sideload imports — DETACHED (fire-and-forget).
   //    bootstrap returns NOW with a usable lookup over the READY sources
-  //    (base + user + already-imported), so index.js sets runtime.lookup
-  //    immediately and the just-enabled buttons never tap a null lookup.
+  //    (base + user + already-imported). The buttons went live at step 2,
+  //    so index.js has any earlier lookup wait for this return.
   //    Each import splices its source into the LIVE sources array as it
   //    completes (the splice is the point — multiDictLookup snapshots
   //    per lookup, so a mid-flight splice is safe, IV-3). Concurrency is

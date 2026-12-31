@@ -21,6 +21,7 @@ import {
   type PopupState,
 } from './popupController';
 import {getPenToolObserver} from '../native/penToolObserver';
+import {getPinCaptureView, type PinCapturedEvent} from '../native/pinCaptureView';
 import SettingsPanel from './SettingsPanel';
 import {SourceSection} from './SourceSection';
 import {popupStyles as styles, scaled} from './popupStyles';
@@ -136,6 +137,31 @@ export default function DefinitionPopup(): React.JSX.Element {
   const [addHeadword, setAddHeadword] = useState('');
   const [addBody, setAddBody] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
+  // #57 the restructured capture region excludes the middle chrome (OCR
+  // label / edit row + tabs) by lifting it OUT to an absolutely-positioned
+  // overlay, and reserves a spacer band in its place inside the captured
+  // subtree so the body sits where it does today. `headerBandH` is the
+  // measured headword+phonetic height (where the chrome overlay starts);
+  // `chromeBandH` is the chrome overlay's own measured height (the spacer
+  // reserves exactly that). Both default 0 and settle on the first layout.
+  const [headerBandH, setHeaderBandH] = useState(0);
+  const [chromeBandH, setChromeBandH] = useState(0);
+  // The control cluster floats over the headword row, so the headword reserves
+  // its measured width; otherwise a long word runs underneath the buttons.
+  const [controlsW, setControlsW] = useState(0);
+  // #57 Pin-to-page. A nonzero `pinNonce` asks the native view for one capture,
+  // and the view echoes it back in onCaptured. It must return to 0 once used:
+  // this component outlives each popup but the native view does not, and a new
+  // view given an old nonce captures again with no tap. `pinRequestRef` is the
+  // last id issued, so ids never repeat. `pinInFlightRef` is true while the
+  // engine is adding an image: it outlives the popup on purpose, since a second
+  // pin started meanwhile would add a second image. `pinStatus` is a DEDICATED
+  // status (not the shared copyStatus): on failure it shows an inline footer
+  // label and the popup stays open to retry.
+  const pinRequestRef = useRef(0);
+  const [pinNonce, setPinNonce] = useState(0);
+  const pinInFlightRef = useRef(false);
+  const [pinStatus, setPinStatus] = useState<'idle' | 'fail'>('idle');
 
   useEffect(() => subscribe(setState), []);
 
@@ -199,6 +225,8 @@ export default function DefinitionPopup(): React.JSX.Element {
     setTab(resumedTab ?? 'definition');
     setThesaurus(null);
     setCopyStatus('idle');
+    // #57 a new headword clears any lingering pin-failure label too.
+    setPinStatus('idle');
     fetchedHeadwordRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [headword]);
@@ -271,6 +299,70 @@ export default function DefinitionPopup(): React.JSX.Element {
       /* ignore — overlay is going away regardless */
     });
   }, []);
+
+  // #57 a pin belongs to the word it was tapped on. Leaving the result or
+  // looking up another word drops a capture not yet taken, and moving the id on
+  // stops a late finish from closing or marking what is now on screen. Keyed on
+  // the word, not the result: late sources re-emit the same lookup.
+  const pinnableWord =
+    state.visible && state.kind === 'result' ? state.result.queriedFor : null;
+  useEffect(() => {
+    pinRequestRef.current += 1;
+    setPinNonce(0);
+  }, [pinnableWord]);
+
+  // #57 request a capture of the visible slice. A tap while a capture or an
+  // insert is still running is a no-op (both take time on e-ink); a missing pinToPage port is a disabled affordance (never a crash,
+  // same guard style as runCopy). A new pinNonce drives the native view,
+  // which replies via onCaptured.
+  const runPin = useCallback(() => {
+    if (pinNonce !== 0 || pinInFlightRef.current) {
+      return;
+    }
+    if (getPopupActions()?.pinToPage === undefined) {
+      return;
+    }
+    setPinStatus('idle');
+    pinRequestRef.current += 1;
+    setPinNonce(pinRequestRef.current);
+  }, [pinNonce]);
+
+  // #57 the native capture reply. Ignore a stale event (its nonce no longer
+  // matches the latest request). On a failed capture OR a missing port, show
+  // the inline failure label and STAY open to retry. On success, hand the PNG
+  // to the engine's pinToPage; when it resolves the slice is on the page, so
+  // close the popup (handing the pen back); a rejection surfaces inline.
+  const onCaptured = useCallback(
+    (e: PinCapturedEvent) => {
+      const ev = e.nativeEvent;
+      if (ev.nonce !== pinNonce) {
+        return;
+      }
+      setPinNonce(0);
+      const isCurrent = () => pinRequestRef.current === ev.nonce;
+      const pin = getPopupActions()?.pinToPage;
+      if (!ev.success || pin === undefined) {
+        setPinStatus('fail');
+        return;
+      }
+      pinInFlightRef.current = true;
+      pin({pngPath: ev.path, width: ev.width, height: ev.height})
+        .finally(() => {
+          pinInFlightRef.current = false;
+        })
+        .then(() => {
+          if (isCurrent()) {
+            handleClose();
+          }
+        })
+        .catch(() => {
+          if (isCurrent()) {
+            setPinStatus('fail');
+          }
+        });
+    },
+    [pinNonce, handleClose],
+  );
 
   // #32 — the pen-only tap-outside-to-close layer. It sits UNDER the card
   // (rendered as the backdrop's first child) so the card occludes it for
@@ -357,6 +449,36 @@ export default function DefinitionPopup(): React.JSX.Element {
     // Single-bracket tag matches the repo convention ([discovery],
     // [settings], [import], [provision]).
     console.log(`[region] view=${key}dp requested=720x540 card=640`);
+  }, []);
+  // #57 measure the headword+phonetic band so the lifted-out chrome overlay
+  // can be positioned directly below it. nativeEvent crosses from native,
+  // validate at the boundary, and only setState on a real change so the
+  // measurement doesn't loop on e-ink.
+  const handleHeaderBandLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = e?.nativeEvent?.layout?.height;
+    if (typeof h !== 'number') {
+      return;
+    }
+    const next = Math.round(h);
+    setHeaderBandH(prev => (prev === next ? prev : next));
+  }, []);
+  // #57 measure the chrome overlay's height so the reserved spacer inside
+  // the capture region matches it exactly across font scales.
+  const handleChromeBandLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = e?.nativeEvent?.layout?.height;
+    if (typeof h !== 'number') {
+      return;
+    }
+    const next = Math.round(h);
+    setChromeBandH(prev => (prev === next ? prev : next));
+  }, []);
+  const handleControlsLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = e?.nativeEvent?.layout?.width;
+    if (typeof w !== 'number') {
+      return;
+    }
+    const next = Math.round(w);
+    setControlsW(prev => (prev === next ? prev : next));
   }, []);
   const handleDefinitionTab = useCallback(() => {
     setTab('definition');
@@ -585,100 +707,30 @@ export default function DefinitionPopup(): React.JSX.Element {
   // greying from the behaviour.
   const canShrink = stepDown(fontSize) !== fontSize;
   const canGrow = stepUp(fontSize) !== fontSize;
+  // #57 the Pin button shows only when there's a result to capture AND the
+  // engine wired the pinToPage port (hide-don't-grey, like Copy). Off-device
+  // / not-yet-wired -> no button.
+  const canPin = hits.length > 0 && getPopupActions()?.pinToPage !== undefined;
 
-  return (
-    <View style={styles.backdrop} onLayout={handleBackdropLayout}>
-      {renderDismissLayer(handleClose)}
-      <View style={cardStyle}>
-        <View style={styles.headerRow}>
-          <Text
-            style={[
-              styles.headerWordWrap,
-              ...scaled(styles.word, headingScale),
-            ]}
-            numberOfLines={1}>
-            {headerWord}
-          </Text>
-          {/* Right-aligned control cluster: the font-size stepper, the
-              maximize toggle, then the settings gear pinned to the
-              top-right corner of the card. */}
-          <View style={styles.headerControls}>
-          <View style={styles.fontSizeRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('popup.fontSmaller')}
-              onPress={handleSmaller}
-              disabled={!canShrink}
-              style={[
-                styles.fontSizeButton,
-                !canShrink && styles.fontSizeButtonDisabled,
-              ]}>
-              <Text
-                style={[
-                  styles.fontSizeLabel,
-                  !canShrink && styles.fontSizeLabelDisabled,
-                ]}>
-                −
-              </Text>
-            </Pressable>
-            {/* The middle slot shows WHICH level you are on. With five
-                levels the greyed end buttons no longer identify M / L /
-                XL, and each probe costs a full e-ink repaint. */}
-            <View style={styles.fontSizeIndicator}>
-              <Text style={styles.fontSizeLabel}>
-                {FONT_LEVEL_LABEL[fontSize]}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('popup.fontLarger')}
-              onPress={handleLarger}
-              disabled={!canGrow}
-              style={[
-                styles.fontSizeButton,
-                !canGrow && styles.fontSizeButtonDisabled,
-              ]}>
-              <Text
-                style={[
-                  styles.fontSizeLabel,
-                  !canGrow && styles.fontSizeLabelDisabled,
-                ]}>
-                +
-              </Text>
-            </Pressable>
-          </View>
-          {/* #37 — Normal/Maximized window toggle. Reuses the stepper's
-              button + label styles: it IS a size control, and the 6dp
-              gap groups it with [−][A][+] while the gear keeps its 10dp
-              gap as the settings separator. □/▣ are Geometric Shapes,
-              the same non-emoji BMP family as the proven ↑↓ ☑☐ ⚙ ✎ —
-              single code point, no variation selector. */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              maximized ? t('popup.restore') : t('popup.maximize')
-            }
-            onPress={handleToggleMaximize}
-            style={styles.fontSizeButton}>
-            <Text style={styles.fontSizeLabel}>{maximized ? '▣' : '□'}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('settings.open')}
-            onPress={() =>
-              showSettings({
-                ocrLabel: state.ocrLabel,
-                result: state.result,
-                editable: state.editable,
-                search: state.search,
-                activeTab: tab,
-              })
-            }
-            style={styles.gearButton}>
-            <Text style={styles.gearLabel}>⚙</Text>
-          </Pressable>
-          </View>
-        </View>
+  // #57 the native self-capturing view, or null off-device / in host tests.
+  const PinCaptureView = getPinCaptureView();
+  // #57 the captured subtree: the fixed header (headword + phonetic), a
+  // reserved spacer band where the lifted-out chrome visually sits, then the
+  // body ScrollView verbatim. View.draw(Canvas) captures a view and ALL its
+  // descendants and cannot skip any, so every EXCLUDED node (the control
+  // cluster, the OCR/edit row, the tabs) is a NON-descendant of this subtree.
+  const captureInner = (
+    <>
+      <View onLayout={handleHeaderBandLayout}>
+        <Text
+          style={[
+            styles.headerWordWrap,
+            ...scaled(styles.word, headingScale),
+            {paddingRight: controlsW},
+          ]}
+          numberOfLines={1}>
+          {headerWord}
+        </Text>
         {headerPhonetic ? (
           <Text
             style={scaled(styles.phonetic, fontScale)}
@@ -687,204 +739,329 @@ export default function DefinitionPopup(): React.JSX.Element {
             {headerPhonetic}
           </Text>
         ) : null}
-        {/* Non-editable view: the bare OCR label, unchanged.
-            The editable view shows the display/edit row below
-            INSTEAD, so the recognized text isn't shown twice. */}
-        {state.ocrLabel && !isEditable ? (
-          <Text style={styles.ocrLabel}>{state.ocrLabel}</Text>
-        ) : null}
-        {isEditable ? (
-          editing || isSearch ? (
-            // EDIT mode: editable field + Lookup. autoFocus so the caret
-            // is ready when the user taps in to correct the word. The search
-            // popup is always in this mode, ready for the next word, but
-            // takes focus only while blank: returning from Settings must not
-            // raise the keyboard over a result.
-            <View style={styles.editRow}>
-              <TextInput
-                accessibilityLabel={t('popup.ocr')}
-                style={styles.editInput}
-                value={editText}
-                onChangeText={setEditText}
-                onSubmitEditing={handleLookUp}
-                returnKeyType="search"
-                selectTextOnFocus={isSearch}
-                autoFocus={editing || isBlankSearch}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('popup.lookUp')}
-                onPress={handleLookUp}
-                style={styles.lookUpButton}>
-                <Text style={styles.lookUpLabel}>{t('popup.lookUp')}</Text>
-              </Pressable>
-            </View>
-          ) : (
-            // DISPLAY mode (default): show the search term + a pencil
-            // to edit. Tapping the text OR the pencil enters edit mode.
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('popup.editOcr')}
-              onPress={handleEditOcr}
-              style={styles.ocrDisplayRow}>
-              <Text style={styles.ocrDisplayText} numberOfLines={1}>
-                {editText}
-              </Text>
-              <View style={styles.pencilButton}>
-                <Text style={styles.pencilLabel}>✎</Text>
-              </View>
-            </Pressable>
-          )
-        ) : null}
-        {showTabs ? (
-          <View style={styles.tabRow} accessibilityRole="tablist">
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityLabel={t('popup.definition')}
-              accessibilityState={{selected: tab === 'definition'}}
-              onPress={handleDefinitionTab}
-              style={[styles.tab, tab === 'definition' && styles.tabActive]}>
-              <Text
-                style={[
-                  styles.tabLabel,
-                  tab === 'definition' && styles.tabLabelActive,
-                ]}>
-                {t('popup.definition')}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityLabel={t('popup.thesaurus')}
-              accessibilityState={{selected: tab === 'thesaurus'}}
-              onPress={handleThesaurusTab}
-              style={[styles.tab, tab === 'thesaurus' && styles.tabActive]}>
-              <Text
-                style={[
-                  styles.tabLabel,
-                  tab === 'thesaurus' && styles.tabLabelActive,
-                ]}>
-                {t('popup.thesaurus')}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-        <ScrollView style={styles.body}>
-          {tab === 'thesaurus' && showTabs ? (
-            hasThesaurus && thesaurusForHeadword !== null ? (
-              <View>
-                {thesaurusForHeadword.synonyms.length > 0 ? (
-                  <View style={styles.thesaurusGroup}>
-                    <Text style={scaled(styles.thesaurusLabel, fontScale)}>
-                      {t('popup.synonyms')}
-                    </Text>
-                    {/* Synonyms are non-tappable (plain text list). */}
-                    <Text
-                      style={scaled(styles.thesaurusList, fontScale)}>
-                      {thesaurusForHeadword.synonyms.join(', ')}
-                    </Text>
-                  </View>
-                ) : null}
-                {thesaurusForHeadword.antonyms.length > 0 ? (
-                  <View style={styles.thesaurusGroup}>
-                    <Text style={scaled(styles.thesaurusLabel, fontScale)}>
-                      {t('popup.antonyms')}
-                    </Text>
-                    <Text
-                      style={scaled(styles.thesaurusList, fontScale)}>
-                      {thesaurusForHeadword.antonyms.join(', ')}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : thesaurusForHeadword !== null ? (
-              // Resolved but empty (und language / no relations) — an
-              // empty-state, NOT an error.
-              <Text style={styles.notFound}>{t('popup.noThesaurus')}</Text>
-            ) : (
-              // Still fetching.
-              <Text style={styles.loading}>{t('popup.loading')}</Text>
-            )
-          ) : (
-            <>
-              {hits.map((hit, i) => (
-                <SourceSection
-                  key={`hit-${hit.source}-${i}`}
-                  hit={hit}
-                  showBadge={showSourceBadges}
-                  showDivider={i > 0}
-                  fontScale={fontScale}
-                />
-              ))}
-              {loading.map((sourceName, i) => (
-                <View
-                  key={`loading-${sourceName}-${i}`}
-                  style={[
-                    styles.section,
-                    (hits.length > 0 || i > 0) && styles.sectionDivider,
-                  ]}>
-                  {showSourceBadges ? (
-                    <View style={styles.sectionHeader}>
-                      <Text style={styles.sourceBadge}>{sourceName}</Text>
-                    </View>
-                  ) : null}
-                  <Text style={styles.loading}>{t('popup.loading')}</Text>
-                </View>
-              ))}
-              {hits.length === 0 && !isWaitingForFirstHit && !isBlankSearch ? (
-                <>
-                  <Text style={styles.notFound}>
-                    {`${t('popup.notFoundFor')} "${state.result.queriedFor}".`}
+      </View>
+      {/* Reserved band the lifted-out chrome overlay sits over; its height
+          tracks the measured chrome height so the body lands where it would
+          with the chrome in normal flow. The native view finds it by nativeID
+          and leaves it out of the PNG, so the pinned image has no gap here;
+          collapsable={false} keeps it a real native view to be found. */}
+      <View
+        nativeID="sndict-pin-skip"
+        collapsable={false}
+        style={{height: chromeBandH}}
+      />
+      <ScrollView style={styles.body}>
+        {tab === 'thesaurus' && showTabs ? (
+          hasThesaurus && thesaurusForHeadword !== null ? (
+            <View>
+              {thesaurusForHeadword.synonyms.length > 0 ? (
+                <View style={styles.thesaurusGroup}>
+                  <Text style={scaled(styles.thesaurusLabel, fontScale)}>
+                    {t('popup.synonyms')}
                   </Text>
-                  {showAddForm ? (
-                    <View style={styles.addForm}>
-                      <Text style={styles.addFieldLabel}>
-                        {t('popup.headword')}
-                      </Text>
-                      <TextInput
-                        accessibilityLabel={t('popup.headword')}
-                        style={styles.addHeadwordInput}
-                        value={addHeadword}
-                        onChangeText={setAddHeadword}
-                      />
-                      <Text style={styles.addFieldLabel}>
-                        {t('popup.definitionBody')}
-                      </Text>
-                      <TextInput
-                        accessibilityLabel={t('popup.definitionBody')}
-                        style={styles.addBodyInput}
-                        value={addBody}
-                        onChangeText={setAddBody}
-                        multiline
-                      />
-                      {addError !== null ? (
-                        <Text style={styles.addError}>{addError}</Text>
-                      ) : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('popup.save')}
-                        onPress={handleSaveEntry}
-                        style={styles.addSaveButton}>
-                        <Text style={styles.addSaveLabel}>
-                          {t('popup.save')}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : (
+                  {/* Synonyms are non-tappable (plain text list). */}
+                  <Text
+                    style={scaled(styles.thesaurusList, fontScale)}>
+                    {thesaurusForHeadword.synonyms.join(', ')}
+                  </Text>
+                </View>
+              ) : null}
+              {thesaurusForHeadword.antonyms.length > 0 ? (
+                <View style={styles.thesaurusGroup}>
+                  <Text style={scaled(styles.thesaurusLabel, fontScale)}>
+                    {t('popup.antonyms')}
+                  </Text>
+                  <Text
+                    style={scaled(styles.thesaurusList, fontScale)}>
+                    {thesaurusForHeadword.antonyms.join(', ')}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : thesaurusForHeadword !== null ? (
+            // Resolved but empty (und language / no relations), an
+            // empty-state, NOT an error.
+            <Text style={styles.notFound}>{t('popup.noThesaurus')}</Text>
+          ) : (
+            // Still fetching.
+            <Text style={styles.loading}>{t('popup.loading')}</Text>
+          )
+        ) : (
+          <>
+            {hits.map((hit, i) => (
+              <SourceSection
+                key={`hit-${hit.source}-${i}`}
+                hit={hit}
+                showBadge={showSourceBadges}
+                showDivider={i > 0}
+                fontScale={fontScale}
+              />
+            ))}
+            {loading.map((sourceName, i) => (
+              <View
+                key={`loading-${sourceName}-${i}`}
+                style={[
+                  styles.section,
+                  (hits.length > 0 || i > 0) && styles.sectionDivider,
+                ]}>
+                {showSourceBadges ? (
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sourceBadge}>{sourceName}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.loading}>{t('popup.loading')}</Text>
+              </View>
+            ))}
+            {hits.length === 0 && !isWaitingForFirstHit && !isBlankSearch ? (
+              <>
+                <Text style={styles.notFound}>
+                  {`${t('popup.notFoundFor')} "${state.result.queriedFor}".`}
+                </Text>
+                {showAddForm ? (
+                  <View style={styles.addForm}>
+                    <Text style={styles.addFieldLabel}>
+                      {t('popup.headword')}
+                    </Text>
+                    <TextInput
+                      accessibilityLabel={t('popup.headword')}
+                      style={styles.addHeadwordInput}
+                      value={addHeadword}
+                      onChangeText={setAddHeadword}
+                    />
+                    <Text style={styles.addFieldLabel}>
+                      {t('popup.definitionBody')}
+                    </Text>
+                    <TextInput
+                      accessibilityLabel={t('popup.definitionBody')}
+                      style={styles.addBodyInput}
+                      value={addBody}
+                      onChangeText={setAddBody}
+                      multiline
+                    />
+                    {addError !== null ? (
+                      <Text style={styles.addError}>{addError}</Text>
+                    ) : null}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={t('popup.addDefinition')}
-                      onPress={handleShowAddForm}
-                      style={styles.addFormButton}>
-                      <Text style={styles.addFormButtonLabel}>
-                        {t('popup.addDefinition')}
+                      accessibilityLabel={t('popup.save')}
+                      onPress={handleSaveEntry}
+                      style={styles.addSaveButton}>
+                      <Text style={styles.addSaveLabel}>
+                        {t('popup.save')}
                       </Text>
                     </Pressable>
-                  )}
-                </>
-              ) : null}
-            </>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('popup.addDefinition')}
+                    onPress={handleShowAddForm}
+                    style={styles.addFormButton}>
+                    <Text style={styles.addFormButtonLabel}>
+                      {t('popup.addDefinition')}
+                    </Text>
+                  </Pressable>
+                )}
+              </>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </>
+  );
+
+  return (
+    <View style={styles.backdrop} onLayout={handleBackdropLayout}>
+      {renderDismissLayer(handleClose)}
+      <View style={cardStyle}>
+        <View style={styles.cardContent}>
+          {/* #57 the capture region (native self-capturing view, or a plain
+              View off-device). It carries nativeID "sndict-pin-capture" in both
+              cases so the capture trigger and the host tests can resolve it. */}
+          {PinCaptureView !== null ? (
+            <PinCaptureView
+              nativeID="sndict-pin-capture"
+              style={styles.captureRegion}
+              captureNonce={pinNonce}
+              onCaptured={onCaptured}>
+              {captureInner}
+            </PinCaptureView>
+          ) : (
+            <View nativeID="sndict-pin-capture" style={styles.captureRegion}>
+              {captureInner}
+            </View>
           )}
-        </ScrollView>
+          {/* #57 the middle chrome (OCR label / edit row + the tab strip),
+              lifted OUT of the capture region so the PNG excludes it. It overlays
+              the reserved spacer band (top = the measured header-band height) and
+              its own height feeds that band's spacer. */}
+          <View
+            style={[styles.middleChromeAbsolute, {top: headerBandH}]}
+            onLayout={handleChromeBandLayout}>
+            {/* Non-editable view: the bare OCR label, unchanged.
+                The editable view shows the display/edit row below
+                INSTEAD, so the recognized text isn't shown twice. */}
+            {state.ocrLabel && !isEditable ? (
+              <Text style={styles.ocrLabel}>{state.ocrLabel}</Text>
+            ) : null}
+            {isEditable ? (
+              editing || isSearch ? (
+                // EDIT mode: editable field + Lookup. autoFocus so the caret
+                // is ready when the user taps in to correct the word. The search
+                // popup is always in this mode, ready for the next word, but
+                // takes focus only while blank: returning from Settings must not
+                // raise the keyboard over a result.
+                <View style={styles.editRow}>
+                  <TextInput
+                    accessibilityLabel={t('popup.ocr')}
+                    style={styles.editInput}
+                    value={editText}
+                    onChangeText={setEditText}
+                    onSubmitEditing={handleLookUp}
+                    returnKeyType="search"
+                    selectTextOnFocus={isSearch}
+                    autoFocus={editing || isBlankSearch}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('popup.lookUp')}
+                    onPress={handleLookUp}
+                    style={styles.lookUpButton}>
+                    <Text style={styles.lookUpLabel}>{t('popup.lookUp')}</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                // DISPLAY mode (default): show the search term + a pencil
+                // to edit. Tapping the text OR the pencil enters edit mode.
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('popup.editOcr')}
+                  onPress={handleEditOcr}
+                  style={styles.ocrDisplayRow}>
+                  <Text style={styles.ocrDisplayText} numberOfLines={1}>
+                    {editText}
+                  </Text>
+                  <View style={styles.pencilButton}>
+                    <Text style={styles.pencilLabel}>✎</Text>
+                  </View>
+                </Pressable>
+              )
+            ) : null}
+            {showTabs ? (
+              <View style={styles.tabRow} accessibilityRole="tablist">
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityLabel={t('popup.definition')}
+                  accessibilityState={{selected: tab === 'definition'}}
+                  onPress={handleDefinitionTab}
+                  style={[styles.tab, tab === 'definition' && styles.tabActive]}>
+                  <Text
+                    style={[
+                      styles.tabLabel,
+                      tab === 'definition' && styles.tabLabelActive,
+                    ]}>
+                    {t('popup.definition')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityLabel={t('popup.thesaurus')}
+                  accessibilityState={{selected: tab === 'thesaurus'}}
+                  onPress={handleThesaurusTab}
+                  style={[styles.tab, tab === 'thesaurus' && styles.tabActive]}>
+                  <Text
+                    style={[
+                      styles.tabLabel,
+                      tab === 'thesaurus' && styles.tabLabelActive,
+                    ]}>
+                    {t('popup.thesaurus')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+          {/* #57 the header control cluster, lifted OUT of the capture region
+              and pinned to the card's top-right corner. space-between used to
+              push it right, so it stays visually in the same place. */}
+          <View
+            style={[styles.headerControls, styles.headerControlsAbsolute]}
+            onLayout={handleControlsLayout}>
+            <View style={styles.fontSizeRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('popup.fontSmaller')}
+                onPress={handleSmaller}
+                disabled={!canShrink}
+                style={[
+                  styles.fontSizeButton,
+                  !canShrink && styles.fontSizeButtonDisabled,
+                ]}>
+                <Text
+                  style={[
+                    styles.fontSizeLabel,
+                    !canShrink && styles.fontSizeLabelDisabled,
+                  ]}>
+                  −
+                </Text>
+              </Pressable>
+              {/* The middle slot shows WHICH level you are on. With five
+                  levels the greyed end buttons no longer identify M / L /
+                  XL, and each probe costs a full e-ink repaint. */}
+              <View style={styles.fontSizeIndicator}>
+                <Text style={styles.fontSizeLabel}>
+                  {FONT_LEVEL_LABEL[fontSize]}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('popup.fontLarger')}
+                onPress={handleLarger}
+                disabled={!canGrow}
+                style={[
+                  styles.fontSizeButton,
+                  !canGrow && styles.fontSizeButtonDisabled,
+                ]}>
+                <Text
+                  style={[
+                    styles.fontSizeLabel,
+                    !canGrow && styles.fontSizeLabelDisabled,
+                  ]}>
+                  +
+                </Text>
+              </Pressable>
+            </View>
+            {/* #37 — Normal/Maximized window toggle. Reuses the stepper's
+                button + label styles: it IS a size control, and the 6dp
+                gap groups it with [−][A][+] while the gear keeps its 10dp
+                gap as the settings separator. □/▣ are Geometric Shapes,
+                the same non-emoji BMP family as the proven ↑↓ ☑☐ ⚙ ✎ —
+                single code point, no variation selector. */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                maximized ? t('popup.restore') : t('popup.maximize')
+              }
+              onPress={handleToggleMaximize}
+              style={styles.fontSizeButton}>
+              <Text style={styles.fontSizeLabel}>{maximized ? '▣' : '□'}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('settings.open')}
+              onPress={() =>
+                showSettings({
+                  ocrLabel: state.ocrLabel,
+                  result: state.result,
+                  editable: state.editable,
+                  search: state.search,
+                  activeTab: tab,
+                })
+              }
+              style={styles.gearButton}>
+              <Text style={styles.gearLabel}>⚙</Text>
+            </Pressable>
+          </View>
+        </View>
         <View style={styles.footerRow}>
           <View style={styles.copyActions}>
             {/* One Copy action — copies the word + the visible definition/
@@ -898,11 +1075,30 @@ export default function DefinitionPopup(): React.JSX.Element {
                 <Text style={styles.copyLabel}>{t('popup.copy')}</Text>
               </Pressable>
             ) : null}
+            {/* #57 Pin the visible slice onto the page, between Copy and
+                Close. Hidden when there's no result or no engine wired. */}
+            {canPin ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('popup.pinToPage')}
+                onPress={runPin}
+                style={styles.copyButton}>
+                <Text style={styles.copyLabel}>{t('popup.pinToPage')}</Text>
+              </Pressable>
+            ) : null}
             {copyStatus !== 'idle' ? (
               <Text style={styles.copyStatus} numberOfLines={1}>
                 {copyStatus === 'ok'
                   ? t('popup.copied')
                   : t('popup.copyFailed')}
+              </Text>
+            ) : null}
+            {/* #57 the pin-failure label, OUTSIDE the capture wrapper (same
+                inline pattern as copyStatus). Success closes the popup, so only
+                the failure state ever renders here. */}
+            {pinStatus === 'fail' ? (
+              <Text style={styles.copyStatus} numberOfLines={1}>
+                {t('popup.pinFailed')}
               </Text>
             ) : null}
           </View>

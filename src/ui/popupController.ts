@@ -126,6 +126,19 @@ export type PopupActions = {
   // wired engine) still satisfy PopupActions; the panel guards on presence.
   confirmRestore?(): Promise<boolean>;
   restoreDbs?(backupDir: string): Promise<RestoreSummary>;
+  // #57 place the captured visible slice onto the current note page, then
+  // resolve. `capture` carries the PNG path (written by the native capture
+  // view into the plugin files dir) and its pixel size. The engine reads the
+  // note context, picks a page-pixel rect (computePinRect), builds a
+  // TYPE_PICTURE element and inserts it ADDITIVELY, then pre-selects it.
+  // Rejects on SDK failure (the component surfaces it inline and stays open).
+  // OPTIONAL so existing fakeActions and a not-yet-wired engine still satisfy
+  // the type; the Pin button is hidden when absent.
+  pinToPage?(capture: {
+    pngPath: string;
+    width: number;
+    height: number;
+  }): Promise<void>;
   // (No `notify` port: the only native dialog is the two-button confirm, so a
   // one-action acknowledgement showed two identical "Close" buttons. Results
   // are surfaced inline instead — the Save status and the export/restore
@@ -231,6 +244,40 @@ export const subscribe = (listener: Listener): (() => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+};
+
+// Follows one opening of the popup, from the call until it next closes, so a
+// slow lookup can stop once the user has closed the popup it was for.
+export type PopupWatch = {
+  isClosed(): boolean;
+  // The work's outcome, or null as soon as the popup closes.
+  whileOpen<T>(work: Promise<T>): Promise<T | null>;
+  stop(): void;
+};
+
+export const watchPopup = (): PopupWatch => {
+  let closed = !currentState.visible;
+  let signalClosed: (value: null) => void;
+  const closing = new Promise<null>(resolve => {
+    signalClosed = resolve;
+    if (closed) {
+      resolve(null);
+    }
+  });
+  const stop = subscribe(state => {
+    if (!state.visible) {
+      closed = true;
+      signalClosed(null);
+    }
+  });
+  return {
+    isClosed: () => closed,
+    whileOpen: async work => {
+      const outcome = await Promise.race([work, closing]);
+      return closed ? null : outcome;
+    },
+    stop,
   };
 };
 

@@ -44,6 +44,31 @@ jest.mock('../src/native/penToolObserver', () => {
   return {getPenToolObserver: jest.fn(() => MockPenToolObserver)};
 });
 
+// The pin-capture view is device-only (requireNativeComponent). Mock it as a
+// passthrough that renders its children and carries the capture props, so the
+// #57 capture-region wiring (nativeID, captureNonce, onCaptured) is
+// host-exercised. Tests that need the off-device fallback override
+// getPinCaptureView to return null (the popup then wraps in a plain View).
+jest.mock('../src/native/pinCaptureView', () => {
+  const ReactLocal = require('react');
+  const MockPinCapture = ({
+    children,
+    onCaptured,
+    captureNonce,
+    ...rest
+  }: {
+    children?: unknown;
+    onCaptured?: (e: unknown) => void;
+    captureNonce?: number;
+  }) =>
+    ReactLocal.createElement(
+      'PinCaptureView',
+      {onCaptured, captureNonce, ...rest},
+      children,
+    );
+  return {getPinCaptureView: jest.fn(() => MockPinCapture)};
+});
+
 import React from 'react';
 import {act, create, type ReactTestRenderer} from 'react-test-renderer';
 import {Keyboard} from 'react-native';
@@ -72,6 +97,7 @@ import type {
 
 import {copyToClipboard} from '../src/native/clipboard';
 import {getPenToolObserver} from '../src/native/penToolObserver';
+import {getPinCaptureView} from '../src/native/pinCaptureView';
 import {htmlToPlainText} from '../src/ui/htmlToPlainText';
 // StyleSheet.create is identity-mocked above, so these are the very
 // objects the rendered tree carries — reference-comparable.
@@ -87,6 +113,10 @@ const getObserverMock = getPenToolObserver as jest.Mock;
 // The passthrough component the mock returns by default (captured so the
 // per-test reset can restore it after the null-observer case).
 const passthroughObserver = getObserverMock();
+const getPinCaptureMock = getPinCaptureView as jest.Mock;
+// The passthrough pin-capture component (captured so the per-test reset can
+// restore it after the null-capture-view case).
+const passthroughPinCapture = getPinCaptureMock();
 
 const found = (
   source: string,
@@ -121,6 +151,8 @@ beforeEach(() => {
   );
   // Restore the passthrough observer (the null-observer test overrides it).
   getObserverMock.mockReturnValue(passthroughObserver);
+  // Restore the passthrough pin-capture view (the null-capture test overrides it).
+  getPinCaptureMock.mockReturnValue(passthroughPinCapture);
 });
 
 const renderPopup = (): ReactTestRenderer => {
@@ -885,6 +917,531 @@ describe('DefinitionPopup', () => {
     expect(text).not.toContain('Recognizing…');
     expect(text).toContain('hello');
     expect(text).toContain('a greeting');
+  });
+});
+
+// --- #57 capture-region restructure --------------------------------
+
+// Text of every string node UNDER a given test instance (scoped collectText).
+const textUnder = (inst: {findAll: (p: () => boolean) => Array<{props: {children?: unknown}}>}): string => {
+  const acc: string[] = [];
+  inst.findAll(() => true).forEach(n => {
+    const c = n.props.children;
+    if (typeof c === 'string') {
+      acc.push(c);
+    } else if (Array.isArray(c)) {
+      c.forEach(x => {
+        if (typeof x === 'string') {
+          acc.push(x);
+        }
+      });
+    }
+  });
+  return acc.join(' | ');
+};
+
+describe('DefinitionPopup - #57 capture region', () => {
+  // An editable, multi-source-ish result with a phonetic so the capture
+  // subtree has a headword + phonetic + body, while the chrome (OCR edit row
+  // + tabs) and the control cluster are present but OUTSIDE the wrapper.
+  const editablePhonetic = () =>
+    showDefinition(
+      {
+        queriedFor: 'happy',
+        hits: [
+          {
+            source: 'WordNet',
+            entry: {
+              word: 'happy',
+              definition: 'feeling joy',
+              format: 'plain',
+              phonetic: 'HAP-ee',
+            },
+          },
+        ],
+        loading: [],
+      },
+      'OCR: happy',
+      true,
+    );
+
+  // The capture wrapper is the HOST element (mock 'PinCaptureView' on-device,
+  // plain 'View' off-device) carrying the nativeID, not the composite mock
+  // component, which also receives the nativeID prop. Filter to the host.
+  const captureWrappers = (tree: ReactTestRenderer) =>
+    tree.root.findAll(
+      n =>
+        typeof n.type === 'string' &&
+        n.props.nativeID === 'sndict-pin-capture',
+    );
+
+  test('the capture wrapper carries nativeID "sndict-pin-capture"', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    expect(captureWrappers(tree)).toHaveLength(1);
+  });
+
+  test('the captured subtree contains the headword, phonetic and body', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree)[0];
+    const text = textUnder(wrapper);
+    expect(text).toContain('happy'); // headword
+    expect(text).toContain('HAP-ee'); // phonetic
+    expect(text).toContain('feeling joy'); // body
+  });
+
+  test('the captured subtree EXCLUDES the control cluster and the tab strip', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree)[0];
+    // Controls (font stepper + gear) are siblings, not descendants.
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Increase text size'}),
+    ).toHaveLength(0);
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Settings'}),
+    ).toHaveLength(0);
+    // The tab strip is lifted out too.
+    expect(
+      wrapper.findAll(
+        n => n.props.accessibilityLabel === 'Thesaurus' && n.props.onPress,
+      ),
+    ).toHaveLength(0);
+    // The OCR edit row (display-mode pencil) is lifted out too.
+    expect(
+      wrapper.findAllByProps({accessibilityLabel: 'Edit recognized text'}),
+    ).toHaveLength(0);
+    // But those excluded nodes DO still render in the popup as a whole.
+    expect(findByLabel(tree, 'Increase text size')).toHaveLength(1);
+    expect(findByLabel(tree, 'Edit recognized text')).toHaveLength(1);
+    expect(
+      tree.root.findAll(
+        n => n.props.accessibilityLabel === 'Thesaurus' && n.props.onPress,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('off-device (null capture view) still wraps in a plain View with the nativeID', () => {
+    getPinCaptureMock.mockReturnValue(null);
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const wrapper = captureWrappers(tree);
+    expect(wrapper).toHaveLength(1);
+    // The fallback is a plain View (not the mock PinCaptureView component).
+    expect(wrapper[0].type).toBe('View');
+    // The content still renders through the fallback wrapper.
+    expect(textUnder(wrapper[0])).toContain('feeling joy');
+  });
+
+  // The lifted-out chrome overlay, identified by its (identity-mocked) style.
+  const chromeOverlay = (tree: ReactTestRenderer) =>
+    tree.root.findAll(
+      n =>
+        (n.type as unknown) === 'View' &&
+        Array.isArray(n.props.style) &&
+        n.props.style[0] === popupStyles.middleChromeAbsolute,
+    )[0];
+
+  test('measuring the chrome overlay sets the reserved spacer height', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    act(() =>
+      chromeOverlay(tree).props.onLayout({
+        nativeEvent: {layout: {height: 44, width: 600}},
+      }),
+    );
+    // The spacer inside the capture region now reserves exactly 44.
+    const spacer = tree.root.findAll(
+      n => (n.type as unknown) === 'View' && n.props.style && n.props.style.height === 44,
+    );
+    expect(spacer).toHaveLength(1);
+    // The native view finds the band by this id, as its DIRECT child, and
+    // leaves it out of the PNG.
+    expect(spacer[0].props.nativeID).toBe('sndict-pin-skip');
+    expect(spacer[0].props.collapsable).toBe(false);
+    expect(spacer[0].parent).toBe(captureWrappers(tree)[0]);
+  });
+
+  test('measuring the header band positions the chrome overlay below it', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    // The header band is the only onLayout View inside the capture wrapper.
+    const band = captureWrappers(tree)[0].findAll(
+      n => (n.type as unknown) === 'View' && typeof n.props.onLayout === 'function',
+    )[0];
+    act(() =>
+      band.props.onLayout({nativeEvent: {layout: {height: 70, width: 600}}}),
+    );
+    const chrome = chromeOverlay(tree);
+    expect(chrome.props.style[1]).toMatchObject({top: 70});
+  });
+
+  // The control cluster, identified by its (identity-mocked) style.
+  const controls = (tree: ReactTestRenderer) =>
+    tree.root.findAll(
+      n =>
+        (n.type as unknown) === 'View' &&
+        Array.isArray(n.props.style) &&
+        n.props.style[1] === popupStyles.headerControlsAbsolute,
+    )[0];
+
+  test('the floating chrome sits in the unpadded card content, not the padded card', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    expect(chromeOverlay(tree).parent?.props.style).toBe(popupStyles.cardContent);
+    expect(controls(tree).parent?.props.style).toBe(popupStyles.cardContent);
+    expect(popupStyles.cardContent).not.toHaveProperty('padding');
+  });
+
+  // RN's flexShrink defaults to 0: without it these grow past the card, the
+  // body stops scrolling and the footer is pushed outside.
+  test.each(['cardContent', 'captureRegion'] as const)(
+    '%s can shrink to the card, so the body scrolls and the footer stays inside',
+    name => {
+      expect(popupStyles[name]).toEqual({flexGrow: 1, flexShrink: 1, minHeight: 0});
+    },
+  );
+
+  test('the headword reserves the measured width of the control cluster', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const reserved = () =>
+      captureWrappers(tree)[0]
+        .findAll(n => (n.type as unknown) === 'Text')[0]
+        .props.style.slice(-1)[0];
+    act(() => controls(tree).props.onLayout({nativeEvent: {layout: {}}}));
+    expect(reserved()).toEqual({paddingRight: 0});
+    act(() =>
+      controls(tree).props.onLayout({
+        nativeEvent: {layout: {width: 190, height: 32}},
+      }),
+    );
+    expect(reserved()).toEqual({paddingRight: 190});
+  });
+
+  test('a malformed layout event is ignored (no crash, no measurement)', () => {
+    const tree = renderPopup();
+    act(() => editablePhonetic());
+    const band = captureWrappers(tree)[0].findAll(
+      n => (n.type as unknown) === 'View' && typeof n.props.onLayout === 'function',
+    )[0];
+    expect(() =>
+      act(() => {
+        band.props.onLayout({nativeEvent: {layout: {}}});
+        chromeOverlay(tree).props.onLayout({nativeEvent: {}});
+      }),
+    ).not.toThrow();
+    // Nothing measured -> the overlay stays at top 0 and the spacer at 0.
+    expect(chromeOverlay(tree).props.style[1]).toMatchObject({top: 0});
+  });
+});
+
+// --- #57 Pin to page button + runPin/onCaptured --------------------
+
+describe('DefinitionPopup - #57 Pin to page', () => {
+  // PopupActions carrying the pin port (plus the always-present members).
+  const pinActions = (
+    pinToPage: PopupActions['pinToPage'],
+  ): PopupActions => ({
+    lookupThesaurus: async () => ({
+      lang: 'en',
+      omw: {synonyms: [], antonyms: []},
+    }),
+    addUserEntry: async () => undefined,
+    relookup: async () => undefined,
+    listDictPrefs: async () => [],
+    setDictPrefs: async () => undefined,
+    getKeepSources: async () => true,
+    setKeepSources: async () => undefined,
+    pinToPage,
+  });
+
+  // Actions with NO pin port (the always-present members only).
+  const noPinActions = (): PopupActions => {
+    const a = pinActions(async () => undefined);
+    delete a.pinToPage;
+    return a;
+  };
+
+  // The host capture view (the mock renders a 'PinCaptureView' host element
+  // carrying the live captureNonce + onCaptured).
+  const captureHost = (tree: ReactTestRenderer) =>
+    tree.root.findAll(n => (n.type as unknown) === 'PinCaptureView')[0];
+
+  const pinBtn = (tree: ReactTestRenderer) => findByLabel(tree, 'Pin to page');
+
+  test('the Pin button renders with a result AND a wired pin port', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(1);
+  });
+
+  test('the Pin button is absent when no pin port is wired', () => {
+    setPopupActions(noPinActions());
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('the Pin button is absent when no actions are registered at all', () => {
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('the Pin button is absent in the not-found state (no hits)', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(notFound('xyzzy')));
+    expect(pinBtn(tree)).toHaveLength(0);
+  });
+
+  test('onCaptured success pins the slice then closes the popup', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    const nonce = captureHost(tree).props.captureNonce;
+    expect(nonce).toBeGreaterThan(0);
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce,
+          path: '/data/slice.png',
+          width: 120,
+          height: 340,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).toHaveBeenCalledWith({
+      pngPath: '/data/slice.png',
+      width: 120,
+      height: 340,
+    });
+    // Resolving closes the popup (hands the pen back).
+    expect(closePluginView).toHaveBeenCalledTimes(1);
+    expect(collectText(tree)).toBe('');
+  });
+
+  test('a failed capture stays open and shows the pin-failed label', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: false,
+          nonce: captureHost(tree).props.captureNonce,
+          error: 'no window',
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).not.toHaveBeenCalled();
+    expect(collectText(tree)).toContain("Couldn't pin");
+    // Still open, retryable.
+    expect(pinBtn(tree)).toHaveLength(1);
+    expect(closePluginView).not.toHaveBeenCalled();
+  });
+
+  test('a pinToPage rejection stays open and shows the pin-failed label', async () => {
+    const pin = jest.fn(async () => {
+      throw new Error('insertElements failed');
+    });
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce: captureHost(tree).props.captureNonce,
+          path: '/data/slice.png',
+          width: 10,
+          height: 20,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).toHaveBeenCalledTimes(1);
+    expect(collectText(tree)).toContain("Couldn't pin");
+    expect(closePluginView).not.toHaveBeenCalled();
+  });
+
+  test('a second tap while a capture is in flight is a no-op (double-tap guard)', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    const firstNonce = captureHost(tree).props.captureNonce;
+    expect(firstNonce).toBeGreaterThan(0);
+    // A second tap before onCaptured fires must NOT bump the nonce again.
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBe(firstNonce);
+  });
+
+  test('a stale-nonce capture event is ignored', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    act(() => pinBtn(tree)[0].props.onPress());
+    await act(async () => {
+      // A superseded nonce (not the current request) must be dropped.
+      captureHost(tree).props.onCaptured({
+        nativeEvent: {
+          success: true,
+          nonce: 999,
+          path: '/data/stale.png',
+          width: 1,
+          height: 1,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(pin).not.toHaveBeenCalled();
+    expect(closePluginView).not.toHaveBeenCalled();
+    expect(collectText(tree)).not.toContain("Couldn't pin");
+  });
+
+  const captured = (nonce: number) => ({
+    nativeEvent: {success: true, nonce, path: '/p.png', width: 10, height: 20},
+  });
+  const show = (word: string) =>
+    act(() => showDefinition(found('WordNet', word, 'meaning')));
+
+  // The popup component outlives each lookup while the native view is rebuilt,
+  // and a new native view captures on any nonzero nonce it is given.
+  test('a lookup after a finished pin does not ask for another capture', async () => {
+    const pin = jest.fn(async () => undefined);
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    show('hello');
+    act(() => pinBtn(tree)[0].props.onPress());
+    const {captureNonce, onCaptured} = captureHost(tree).props;
+    await act(async () => onCaptured(captured(captureNonce)));
+    expect(collectText(tree)).toBe('');
+    show('world');
+    expect(captureHost(tree).props.captureNonce).toBe(0);
+    // A real second tap is a fresh request.
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBeGreaterThan(captureNonce);
+  });
+
+  test('closing before the capture replies drops the request', () => {
+    setPopupActions(pinActions(jest.fn(async () => undefined)));
+    const tree = renderPopup();
+    show('hello');
+    act(() => pinBtn(tree)[0].props.onPress());
+    act(() => findByLabel(tree, 'Close')[0].props.onPress());
+    show('world');
+    expect(captureHost(tree).props.captureNonce).toBe(0);
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBeGreaterThan(0);
+  });
+
+  test.each([
+    ['resolving', () => Promise.resolve()],
+    ['rejecting', () => Promise.reject(new Error('late'))],
+  ])('a pin %s after its popup closed leaves the next popup alone', async (_n, end) => {
+    let finish = (): void => undefined;
+    const gate = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    setPopupActions(pinActions(() => gate.then(end)));
+    const tree = renderPopup();
+    show('hello');
+    act(() => pinBtn(tree)[0].props.onPress());
+    const {captureNonce, onCaptured} = captureHost(tree).props;
+    act(() => onCaptured(captured(captureNonce)));
+    act(() => findByLabel(tree, 'Close')[0].props.onPress());
+    show('world');
+    closePluginView.mockClear();
+    await act(async () => {
+      finish();
+      await new Promise(resolve => setImmediate(resolve));
+    });
+    expect(closePluginView).not.toHaveBeenCalled();
+    expect(collectText(tree)).toContain('world');
+    expect(collectText(tree)).not.toContain("Couldn't pin");
+  });
+
+  // A pin whose engine call stays open until `finish` is called.
+  const heldPin = () => {
+    let finish = (): void => undefined;
+    const gate = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    return {
+      pin: jest.fn(() => gate),
+      finish: () =>
+        act(async () => {
+          finish();
+          await new Promise(resolve => setImmediate(resolve));
+        }),
+    };
+  };
+  const tapPinAndCapture = (tree: ReactTestRenderer) => {
+    act(() => pinBtn(tree)[0].props.onPress());
+    const {captureNonce, onCaptured} = captureHost(tree).props;
+    act(() => onCaptured(captured(captureNonce)));
+  };
+
+  test('a pin finishing after a re-lookup leaves the new word open', async () => {
+    const {pin, finish} = heldPin();
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    show('hello');
+    tapPinAndCapture(tree);
+    act(() => showRelookup(found('WordNet', 'world', 'meaning')));
+    await finish();
+    expect(closePluginView).not.toHaveBeenCalled();
+    expect(collectText(tree)).toContain('world');
+  });
+
+  test('a late source arriving for the SAME word does not abandon the pin', async () => {
+    const {pin, finish} = heldPin();
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    show('hello');
+    tapPinAndCapture(tree);
+    act(() => showDefinition(found('User', 'hello', 'another meaning')));
+    await finish();
+    expect(closePluginView).toHaveBeenCalledTimes(1);
+  });
+
+  test('a second pin is refused until the first has left the engine', async () => {
+    const {pin, finish} = heldPin();
+    setPopupActions(pinActions(pin));
+    const tree = renderPopup();
+    show('hello');
+    tapPinAndCapture(tree);
+    // Leaving the result and coming back must not re-arm the button.
+    act(() => findByLabel(tree, 'Close')[0].props.onPress());
+    show('hello');
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBe(0);
+    await finish();
+    act(() => pinBtn(tree)[0].props.onPress());
+    expect(captureHost(tree).props.captureNonce).toBeGreaterThan(0);
+    expect(pin).toHaveBeenCalledTimes(1);
+  });
+
+  test('no pin port: the button is hidden and nothing is captured', () => {
+    setPopupActions(noPinActions());
+    const tree = renderPopup();
+    act(() => showDefinition(found('WordNet', 'hello', 'a greeting')));
+    // No button, and the capture nonce stays at 0 (no request was made).
+    expect(pinBtn(tree)).toHaveLength(0);
+    expect(captureHost(tree).props.captureNonce).toBe(0);
   });
 });
 
